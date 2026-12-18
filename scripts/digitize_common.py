@@ -247,7 +247,7 @@ def trace_both_ways(img, seed, x_left, x_right, **kw):
     return np.vstack([left[:-1], right])
 
 
-def trace_family(img, x_seed, seeds_y, x_left, x_right, region, gate=6, fit_n=6):
+def trace_family(img, x_seed, seeds_y, x_left, x_right, region, gate=6, fit_n=6, max_miss=0):
     """Trace several curves that never cross, all at once, column by column.
 
     seeds_y must be ordered top to bottom in the image, at a column x_seed where every
@@ -256,6 +256,8 @@ def trace_family(img, x_seed, seeds_y, x_left, x_right, region, gate=6, fit_n=6)
     first curve's centre is half a line width below the run's top edge, the last
     curve's is half a line width above its bottom edge, and any in between keep their
     predicted positions clipped into that range. Order is always preserved.
+    max_miss: columns a curve may go without ink near its prediction (gaps in dotted
+    lines, or where dots merge into a crossing curve) before it is considered ended.
     Returns a list of (N, 2) arrays of (x, y), one per curve, sorted by x.
     """
     H = img.shape[0]
@@ -282,6 +284,7 @@ def trace_family(img, x_seed, seeds_y, x_left, x_right, region, gate=6, fit_n=6)
         side = [[] for _ in range(n)]
         last = [[(float(x_seed), y)] for y in start]
         alive = [True] * n
+        miss = [0] * n
         w = float(np.median(widths))
         x = x_seed
         while any(alive):
@@ -301,14 +304,15 @@ def trace_family(img, x_seed, seeds_y, x_left, x_right, region, gate=6, fit_n=6)
             centres = [(s + e) / 2 for s, e in runs]
             assign = {}
             for i in live:
-                if not runs:
-                    alive[i] = False
+                j = int(np.argmin([abs(c - preds[i]) for c in centres])) if runs else -1
+                if j < 0 or preds[i] < runs[j][0] - gate or preds[i] > runs[j][1] + gate:
+                    miss[i] += 1
+                    if miss[i] > max_miss:
+                        alive[i] = False  # curve has ended
+                    else:
+                        last[i].append((float(x), float(preds[i])))  # coast on the prediction
                     continue
-                j = int(np.argmin([abs(c - preds[i]) for c in centres]))
-                s, e = runs[j]
-                if preds[i] < s - gate or preds[i] > e + gate:
-                    alive[i] = False  # curve has ended
-                    continue
+                miss[i] = 0
                 assign[i] = j
             # preserve top-to-bottom order of run indices
             prev = -1
@@ -352,13 +356,16 @@ def header(source: str, script: str, lines: list[str]) -> str:
     return "\n".join("# " + s for s in base) + "\n"
 
 
-def resample(x, y, grid):
+def resample(x, y, grid, end_frac=0.0):
     o = np.argsort(x)
     x, y = x[o], y[o]
     # collapse duplicate x (average)
     ux, inv = np.unique(x, return_inverse=True)
     uy = np.bincount(inv, y) / np.bincount(inv)
-    grid = grid[(grid > ux[0] + 1e-9) & (grid < ux[-1] - 1e-9)]
+    # end_frac > 0 drops grid points within that fraction of a step of a traced end, which
+    # would otherwise print as near-duplicates of it (0 keeps the Double-X 5222 data as is)
+    tol = max(end_frac * float(np.median(np.diff(grid))), 1e-9) if len(grid) > 1 else 1e-9
+    grid = grid[(grid > ux[0] + tol) & (grid < ux[-1] - tol)]
     grid = np.r_[ux[0], grid, ux[-1]]  # keep the traced end points so no range is lost
     return grid, np.interp(grid, ux, uy)
 
@@ -370,7 +377,14 @@ def read_csv(path: Path) -> dict[str, np.ndarray]:
     with open(path) as f:
         rows = [r for r in csv.reader(line for line in f if not line.startswith("#"))]
     hdr, body = rows[0], rows[1:]
-    return {h: np.array([float(r[i]) for r in body]) for i, h in enumerate(hdr)}
+    out = {}
+    for i, h in enumerate(hdr):
+        col = [r[i] for r in body]
+        try:
+            out[h] = np.array([float(v) for v in col])
+        except ValueError:  # text column (layer, curve, quantity names)
+            out[h] = np.array(col)
+    return out
 
 
 def panel(ax, img, xa, ya, xticks, yticks, series, crop=None, title=""):
@@ -405,3 +419,152 @@ def figure(out_dir: Path, name, img, xa, ya, xt, yt, series, crops):
     fig.tight_layout()
     fig.savefig(Path(out_dir) / f"overlay_{name}.png")
     plt.close(fig)
+
+
+# --------------------------------------------------------------------------- image clean-up
+
+
+def remove_grid(img: np.ndarray, rows=(), cols=(), reach: int = 3) -> np.ndarray:
+    """Copy of ``img`` with gridline pixels repainted from their neighbours.
+
+    A gridline pixel becomes ink only where ink continues across the line: for a
+    vertical gridline, ink within ``reach`` px on both the left and the right in the same
+    row (or a neighbouring row, for sloped curves); likewise above/below for horizontal
+    gridlines. Curves crossing a gridline stay continuous, the gridline itself vanishes.
+    """
+    out = img.copy()
+    ink = img < DARK
+    H, W = img.shape
+    rows, cols = sorted(set(rows)), sorted(set(cols))
+    grid_r = np.zeros(H, bool)
+    grid_r[rows] = True
+    grid_c = np.zeros(W, bool)
+    grid_c[cols] = True
+    out[:, grid_c] = 255
+    out[grid_r, :] = 255
+
+    def near(mask, axis, sign):
+        acc = np.zeros_like(mask)
+        for k in range(1, reach + 1):
+            sh = np.roll(mask, sign * k, axis=axis)
+            acc |= sh | np.roll(sh, 1, axis=1 - axis) | np.roll(sh, -1, axis=1 - axis)
+        return acc
+
+    clean = ink & ~grid_c[None, :] & ~grid_r[:, None]
+    fill_c = near(clean, 1, 1) & near(clean, 1, -1) & grid_c[None, :]
+    fill_r = near(clean, 0, 1) & near(clean, 0, -1) & grid_r[:, None]
+    out[fill_c | fill_r] = 0
+    return out
+
+
+def split_by_component_size(img: np.ndarray, min_solid: int):
+    """(solid, broken) images: ink components with ≥ min_solid pixels vs. smaller ones
+    (dots and short dashes). Each output is white except for its own ink."""
+    from scipy import ndimage as ndi
+
+    ink = img < DARK
+    lab, n = ndi.label(ink, structure=np.ones((3, 3)))
+    sizes = ndi.sum(ink, lab, index=np.arange(1, n + 1))
+    big = np.isin(lab, np.where(sizes >= min_solid)[0] + 1)
+    solid = np.where(big, 0, 255).astype(np.uint8)
+    broken = np.where(ink & ~big, 0, 255).astype(np.uint8)
+    return solid, broken
+
+
+def close_horizontal(img: np.ndarray, gap: int) -> np.ndarray:
+    """Join dots/dashes along x: fill white gaps of up to ``gap`` px between ink in a row,
+    and blur one row up/down so that slightly sloped dotted lines connect."""
+    from scipy import ndimage as ndi
+
+    ink = img < DARK
+    closed = ndi.binary_closing(ink, structure=np.ones((1, gap + 1), bool))
+    closed |= ndi.binary_closing(ink, structure=np.eye(gap + 1, dtype=bool)[::-1]) | ndi.binary_closing(
+        ink, structure=np.eye(gap + 1, dtype=bool))
+    return np.where(closed, 0, 255).astype(np.uint8)
+
+
+def trace_rows(img, seed, direction, stop, grid_rows=(), grid_cols=(), gate=5, max_miss=6, region=None):
+    """Trace a steep curve stepping one pixel row at a time (``trace`` on the transposed
+    image). seed = (x, y); direction = +1 (down) or -1 (up); stops at row ``stop``.
+    Returns (x, y) points."""
+    reg = None if region is None else (region[1], region[0], region[3], region[2])
+    pts = trace(img.T, (seed[1], seed[0]), direction, stop, grid_rows=grid_cols, grid_cols=grid_rows, gate=gate,
+                max_miss=max_miss, steep=None, region=reg)
+    return pts[:, ::-1]
+
+
+def join(*segments):
+    """Concatenate traced segments into one curve sorted by x (duplicates averaged later
+    by ``resample``)."""
+    pts = np.vstack(segments)
+    return pts[np.argsort(pts[:, 0], kind="stable")]
+
+
+def trace_crossing(img, seed, direction, stop, gate=4, fit_n=8, max_coast=25, region=None):
+    """Trace one curve column by column through crossings with other curves.
+
+    The next position is predicted by a straight-line fit to the last ``fit_n`` accepted
+    points. A column's ink run is accepted only if it is a single line: centre within
+    ``gate`` (+ half the slope) of the prediction and no longer than a single line of
+    that slope. Merged runs (crossings, tangent curves) and empty columns (gaps in
+    dashed lines) are coasted over on the prediction, unrecorded, for at most
+    ``max_coast`` columns. Returns (x, y) points of accepted columns only.
+    """
+    H = img.shape[0]
+    ink = img < DARK
+    if region is not None:
+        x0, y0, x1, y1 = region
+        allowed = np.zeros_like(ink)
+        allowed[y0:y1, x0:x1] = True
+        ink &= allowed
+    nomask = np.zeros(H, bool)
+    sx, sy = seed
+    runs = _runs_1d(ink[:, sx], nomask, max(sy - gate, 0), min(sy + gate + 1, H))
+    if not runs:
+        raise ValueError(f"seed {seed} is not within {gate} px of any ink")
+    s, e = min(runs, key=lambda r: abs((r[0] + r[1]) / 2 - sy))
+    width = e - s + 1
+    pts = [(float(sx), (s + e) / 2)]
+    x, coast = sx, 0
+    while True:
+        x += direction
+        if (x - stop) * direction > 0:
+            break
+        p = np.array(pts[-fit_n:])
+        if len(p) >= 3:
+            k, c = np.polyfit(p[:, 0], p[:, 1], 1)
+        else:
+            k, c = 0.0, p[-1, 1]
+        pred = c + k * x
+        lo, hi = int(max(pred - gate - abs(k) - width, 0)), int(min(pred + gate + abs(k) + width + 1, H))
+        runs = _runs_1d(ink[:, x], nomask, lo, hi)
+        # whole runs (extend past the window)
+        full = []
+        for s, e in runs:
+            while s > 0 and ink[s - 1, x]:
+                s -= 1
+            while e < H - 1 and ink[e + 1, x]:
+                e += 1
+            full.append((s, e))
+        # a single line of width w and slope k covers about w*sqrt(1+k^2) + |k| rows per column
+        max_len = width * np.hypot(1.0, k) + abs(k) + 2
+        g = gate + 0.5 * abs(k)
+        ok = [(s, e) for s, e in full if abs((s + e) / 2 - pred) <= g and (e - s + 1) <= max_len]
+        if ok:
+            s, e = min(ok, key=lambda r: abs((r[0] + r[1]) / 2 - pred))
+            pts.append((float(x), (s + e) / 2))
+            coast = 0
+        else:
+            coast += 1
+            if coast > max_coast:
+                break
+    return np.array(pts)
+
+
+def trace_crossing_rows(img, seed, direction, stop, gate=4, fit_n=8, max_coast=25, region=None):
+    """``trace_crossing`` stepping one pixel row at a time (for near-vertical curves).
+    seed = (x, y); direction = +1 (down) / -1 (up); returns (x, y) points."""
+    reg = None if region is None else (region[1], region[0], region[3], region[2])
+    pts = trace_crossing(img.T, (seed[1], seed[0]), direction, stop, gate=gate, fit_n=fit_n,
+                         max_coast=max_coast, region=reg)
+    return pts[:, ::-1]
