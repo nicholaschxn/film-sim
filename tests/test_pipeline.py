@@ -119,6 +119,11 @@ def test_develop_writes_tiff_and_crop_matches(tmp_path: Path):
     full = pipeline.develop(img, tmp_path / "full.tif", strip_rows=7, **kw)
     a = read_tiff(tmp_path / "full.tif")
     assert a.dtype == np.uint16 and a.shape == (24, 32)
+    import tifffile
+
+    with tifffile.TiffFile(tmp_path / "full.tif") as t:  # one description tag (macOS rejects duplicates)
+        assert sum(tag.code == 270 for tag in t.pages[0].tags) == 1
+        assert '"lattice": 10' in t.pages[0].description
     assert full.pixel_um == pytest.approx(2.0) and full.lattice == 10
     # brighter scene -> brighter positive (on average along the gradient)
     assert a[:, -4:].mean() > a[:, :4].mean()

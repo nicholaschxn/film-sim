@@ -251,7 +251,8 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
         seconds=time.perf_counter() - t0)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tifffile.imwrite(out_path, out, photometric="minisblack", description=report.as_json(),
+    # metadata=None: no second (tifffile "shape") ImageDescription; macOS rejects duplicates
+    tifffile.imwrite(out_path, out, photometric="minisblack", description=report.as_json(), metadata=None,
                      resolution=(10000.0 / pixel_um, 10000.0 / pixel_um), resolutionunit="CENTIMETER")
     if jpeg_path:
         from PIL import Image
