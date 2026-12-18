@@ -4,8 +4,9 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype. Step 1 of 8 (collecting datasheet data). See
-> [PLAN.md](PLAN.md) for the full roadmap.
+> **Status:** early prototype. Step 1 of 8: Double-X 5222 datasheet curves are
+> digitized in [`data/double_x_5222/`](data/double_x_5222/) and awaiting checkpoint
+> review. See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## How it works (planned)
 
@@ -30,6 +31,7 @@ so the tone and grain come from the film's data rather than hand-tuned looks.
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+# optional, to re-digitize datasheets: pip install -r requirements-digitize.txt
 pytest
 ```
 

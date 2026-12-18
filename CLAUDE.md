@@ -48,6 +48,7 @@ for a reviewer to understand in two minutes, and update it at each checkpoint.
 ```bash
 source .venv/bin/activate      # Python 3.13 venv
 pip install -r requirements.txt
+# optional, to re-digitize datasheets: pip install -r requirements-digitize.txt
 pytest
 ```
 
@@ -96,3 +97,12 @@ develop.py            CLI entry point
 
 - RAW → lux-seconds anchor convention (Step 6): _not yet decided_.
 - Grain size distribution: log-normal (starting assumption).
+- **Characteristic curve fit (decided 2026-12-18): fit all five development times**
+  (4, 5, 6½, 9, 12 min in D-96 at 21 °C) from H-1-5222, not only the recommended one.
+  The 6½ min curve (γ 0.66) is the reference process: it falls in Kodak's control
+  gamma of 0.65–0.70 and matches the conditions of the MTF, granularity and EI data.
+  The other four support push/pull. Development time is a stock parameter (rule 5).
+- Datasheet curves are digitized by `scripts/digitize_5222.py`, which reads the PDF in
+  `datasheets/` and writes `data/double_x_5222/`. Load them with
+  `filmsim.datasheet.load_csv()`. `scripts/check_overlay_5222.py` writes overlay checks
+  to `out/` (gitignored, because they contain Kodak graphics).
