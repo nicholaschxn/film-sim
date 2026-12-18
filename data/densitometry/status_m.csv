@@ -1,0 +1,50 @@
+# source: ANSI/ISO 5-3-1995, ANSI/NAPM IT2.18-1996, 'Photography - Density measurements - Part 3: Spectral conditions', Table 4 'Status M - log10 spectral products' (normalized to 5.000 peak), p. 8
+#   https://law.resource.org/pub/us/cfr/ibr/001/aimm.it2.18.1996.pdf
+# log10 spectral product (influx x filter x detector), peak normalized to 5.000; the product
+#   itself is 10**(value - 5). Outside the tabulated rows the standard extrapolates linearly
+#   in log10 with the slopes in status_m_slopes.csv
+# transcribed by scripts/transcribe_status_m.py on 2026-12-19 (text layer of the scanned table,
+#   checked against the page image and against ISO 5800:1979 Table 1)
+channel,wavelength_nm,log10_spectral_product
+B,410,2.103
+B,420,4.111
+B,430,4.632
+B,440,4.871
+B,450,5.000
+B,460,4.955
+B,470,4.743
+B,480,4.343
+B,490,3.743
+B,500,2.990
+B,510,1.852
+G,470,1.152
+G,480,2.207
+G,490,3.156
+G,500,3.804
+G,510,4.272
+G,520,4.626
+G,530,4.872
+G,540,5.000
+G,550,4.995
+G,560,4.818
+G,570,4.458
+G,580,3.915
+G,590,3.172
+G,600,2.239
+G,610,1.070
+R,620,2.109
+R,630,4.479
+R,640,5.000
+R,650,4.899
+R,660,4.578
+R,670,4.252
+R,680,3.875
+R,690,3.491
+R,700,3.099
+R,710,2.687
+R,720,2.269
+R,730,1.859
+R,740,1.449
+R,750,1.054
+R,760,0.654
+R,770,0.254
