@@ -112,3 +112,25 @@ def test_rendered_granularity_matches_analytic(stock):
     se = np.std(g, ddof=1) / np.sqrt(len(g))
     want = model.rms_granularity(stock, 6.5)
     assert abs(np.mean(g) - want) < max(4 * se, 0.01 * want)
+
+
+def test_fast_development_decision_matches_exact():
+    """Step 8: Peizer-Pratt fast path + exact fallback gives the same decision as
+    u < poisson_tail_ge(a, lam), with u on the hash's uniform grid and concentrated near
+    the threshold (where a wrong shortcut would show)."""
+    rng = np.random.default_rng(7)
+    n = 1_000_000
+    a = np.round(np.exp(rng.uniform(0, np.log(5e5), n))).astype(np.float32)
+    lam = np.maximum(a + rng.uniform(-9, 9, n) * np.sqrt(a), 1e-3).astype(np.float32)
+    p = gammainc(a.astype(float), lam.astype(float))
+    v = np.clip(p + rng.normal(0, 1e-3, n), 0, 1 - 1e-9)
+    u = ((np.floor(v * 2**23) + 0.5) * 2.0**-23).astype(np.float32)
+    assert np.array_equal(M.developable_gpu(a, lam, u), M.developable_gpu(a, lam, u, exact=True))
+
+
+def test_peizer_pratt_error_within_margin():
+    rng = np.random.default_rng(8)
+    a = np.round(np.exp(rng.uniform(np.log(5), np.log(1e6), 1_000_000))).astype(np.float32)
+    lam = np.maximum(a + rng.uniform(-8, 8, a.size) * np.sqrt(a), 1e-3).astype(np.float32)
+    err = np.abs(M.pp_tail_gpu(a, lam) - gammainc(a.astype(float), lam.astype(float)))
+    assert err.max() < 3e-4 / 4  # PP_MARGIN with a safety factor

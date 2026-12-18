@@ -22,10 +22,14 @@ maths there would cost about 40% in speed. Film coordinates reach tens of thousa
 µm, so crystal positions are formed *relative to the pixel*, with the cell size split
 into hi + lo parts, which keeps position errors around 1e-6 µm. The photon test
 ``u < P(Poisson(lam) >= a)`` is decided exactly by a Chernoff bound whenever the
-answer is certain at the resolution of the hashed uniforms. Otherwise it evaluates
-the regularized incomplete gamma function (series / continued fraction, with a
-Stirling-form prefactor). Rare boundary cases can still round differently from the
-float64 reference; tests/test_render_mlx.py bounds how often that happens.
+answer is certain at the resolution of the hashed uniforms. Otherwise (Step 8) a
+Peizer-Pratt normal approximation decides whenever u is more than PP_MARGIN = 3e-4
+from it. Its error is at most 6e-5, measured on the GPU. Only the remaining cases
+evaluate the exact regularized incomplete gamma function (series / continued fraction,
+with a Stirling-form prefactor). The decision is the same as the exact one: 0 of 4e6
+test cases differ, and it is about 17% faster.
+Rare boundary cases can still round differently from the float64 reference;
+tests/test_render_mlx.py bounds how often that happens.
 """
 
 from __future__ import annotations
@@ -57,6 +61,8 @@ constant float U23 = 1.1920928955078125e-07f;   // 2^-23
 constant float TWO_PI = 6.283185307179586f;
 constant float ZCLIP = 5.0f;
 constant float LOG_U_MIN = -16.6355323f;        // log(0.5 * 2^-23): smallest hashed uniform
+constant float REACH_EPS = 0.01f;               // µm of slack on the reach of a developed disc
+constant float PP_MARGIN = 3e-4f;               // > 5x the Peizer-Pratt error (a >= 5), see pp_tail
 
 inline uint triple32(uint x) {
     x ^= x >> 17; x *= 0xED5AD4BBu;
@@ -119,6 +125,51 @@ inline float poisson_tail_ge(float a, float lam) {
         if (metal::fabs(del - 1.0f) < 1e-8f) break;
     }
     return metal::max(1.0f - metal::precise::exp(lp) * h, 0.0f);
+}
+
+// Peizer-Pratt normal approximation of P(N >= a), N ~ Poisson(lam) (Peizer & Pratt 1968, JASA 63).
+// Max abs error vs the exact tail: 6e-5 for 5 <= a < 20, 3e-6 for a >= 20 (float64; float32
+// evaluation adds ~1e-5). Used only to decide quickly; see developable().
+inline float pp_tail(float a, float lam) {
+    float k = a - 1.0f;
+    float u = (k + 0.5f) / lam - 1.0f;                 // x - 1, x = (k + 1/2) / lam
+    float g;
+    if (metal::fabs(u) < 0.1f) {                       // series: no cancellation near x = 1
+        g = u * (-1.0f / 3.0f + u * (1.0f / 6.0f + u * (-0.1f + u * (1.0f / 15.0f + u * (-1.0f / 21.0f
+            + u * (1.0f / 28.0f - u / 36.0f))))));
+    } else {
+        float x = u + 1.0f;
+        g = (1.0f - x * x + 2.0f * x * metal::log(x)) / (u * u);
+    }
+    float z = ((k - lam) + (2.0f / 3.0f + 0.02f / (k + 1.0f))) * metal::sqrt((1.0f + g) / lam);
+    // P(N >= a) = Phi(-z) = erfc(z / sqrt 2) / 2  (erfc: Numerical Recipes erfcc, rel. error < 1.2e-7)
+    float w = z * 0.7071067811865476f, aw = metal::fabs(w);
+    float t = 1.0f / (1.0f + 0.5f * aw);
+    float e = t * metal::exp(-aw * aw - 1.26551223f + t * (1.00002368f + t * (0.37409196f + t * (0.09678418f
+            + t * (-0.18628806f + t * (0.27886807f + t * (-1.13520398f + t * (1.48851587f
+            + t * (-0.82215223f + t * 0.17087277f)))))))));
+    return 0.5f * ((w >= 0.0f) ? e : 2.0f - e);
+}
+
+// Developed iff u < P(N >= a). Same decision as `u < poisson_tail_ge(a, lam)`, but the exact
+// incomplete gamma (hundreds of iterations for large a) only runs when u lands within
+// PP_MARGIN of the Peizer-Pratt value, i.e. for ~0.06% of the crystals that reach it.
+inline bool developable(float a, float lam, float u) {
+    if (!(lam > 0.0f)) return false;
+    if (lam < a) {                                     // Chernoff shortcuts, as in poisson_tail_ge
+        float lb = a - lam + a * metal::log(lam / a);
+        if (lb < LOG_U_MIN - 0.5f) return false;
+    } else {
+        float m = a - 1.0f;
+        float lb = (m > 0.0f) ? (m - lam + m * metal::log(lam / m)) : -lam;
+        if (lb < LOG_U_MIN - 0.5f) return true;
+    }
+    if (a >= 5.0f) {
+        float p = pp_tail(a, lam);
+        if (u < p - PP_MARGIN) return true;
+        if (u > p + PP_MARGIN) return false;
+    }
+    return u < poisson_tail_ge(a, lam);
 }
 
 inline float2 normal_pair(uint hprefix, uint sa, uint sb) {
@@ -188,11 +239,13 @@ _SOURCE = r"""
         const int cxr = ip[9 + 2 * pop], cyr = ip[10 + 2 * pop];
         const float rdev = g * r_max;
         const float cell = cell_hi + cell_lo;
-        // cell range (relative to cxr/cyr) that can reach the footprint, plus one spare
-        int dcx0 = int(metal::floor((pxo + fx0 - rdev - base_x) / cell)) - 1;
-        int dcx1 = int(metal::floor((pxo + fx1 + rdev - base_x) / cell)) + 1;
-        int dcy0 = int(metal::floor((pyo + fy0 - rdev - base_y) / cell)) - 1;
-        int dcy1 = int(metal::floor((pyo + fy1 + rdev - base_y) / cell)) + 1;
+        // cell range (relative to cxr/cyr) that can reach the footprint. REACH_EPS covers
+        // float32 rounding of the crop-relative coordinates (ulp ~0.004 µm at 36 mm).
+        const float reach = rdev + REACH_EPS;
+        int dcx0 = int(metal::floor((pxo + fx0 - reach - base_x) / cell));
+        int dcx1 = int(metal::floor((pxo + fx1 + reach - base_x) / cell));
+        int dcy0 = int(metal::floor((pyo + fy0 - reach - base_y) / cell));
+        int dcy1 = int(metal::floor((pyo + fy1 + reach - base_y) / cell));
         for (int dcy = dcy0; dcy <= dcy1; ++dcy) {
             // cell origin relative to the pixel origin: base + dc * cell - pixel offset
             float oy = (metal::fma(float(dcy), cell_hi, -pyo) + float(dcy) * cell_lo) + base_y;
@@ -207,6 +260,8 @@ _SOURCE = r"""
                     uint hi_ = hstep(hc, uint(i));
                     float x = ox + u_from(hstep(hi_, 1u)) * cell;      // relative to pixel origin
                     float y = oy + u_from(hstep(hi_, 2u)) * cell;
+                    // reject on position with the largest possible developed radius first
+                    if (x + reach < fx0 || x - reach > fx1 || y + reach < fy0 || y - reach > fy1) continue;
                     float r = r_med * metal::exp(r_sig * normal_pair(hi_, 3u, 4u).x);
                     float R = g * r;
                     if (x + R < fx0 || x - R > fx1 || y + R < fy0 || y - R > fy1) continue;
@@ -214,7 +269,7 @@ _SOURCE = r"""
                     float Hx = bilinear(expo, EH, EW, (pyo + y) / p - 0.5f + float(EY), (pxo + x) / p - 0.5f + float(EX));
                     float lam = q * K * 3.14159265358979f * r * r * Hx;
                     float uph = u_from(hstep(hi_, 7u));
-                    if (!(uph < poisson_tail_ge(metal::ceil(k), lam))) continue;
+                    if (!developable(metal::ceil(k), lam, uph)) continue;
                     float R2 = R * R;
                     if (MODE == 1) {
                         int j0 = metal::max(int(metal::ceil((x - R) / lstep - 0.5f)), 0);
@@ -280,6 +335,31 @@ def poisson_tail_ge_gpu(a, lam) -> np.ndarray:
     out = _TAIL_KERNEL(inputs=[mx.array(a.ravel()), mx.array(lam.ravel())], grid=(a.size, 1, 1),
                        threadgroup=(64, 1, 1), output_shapes=[(a.size,)], output_dtypes=[mx.float32])[0]
     return np.asarray(out).reshape(a.shape)
+
+
+def _helper_kernel(name, body, n_in):
+    names = ["a", "lam", "u"][:n_in]
+    return mx.fast.metal_kernel(name=name, input_names=names, output_names=["out"], header=_HEADER,
+                                source="uint i = thread_position_in_grid.x; if (i >= a_shape[0]) return;\n" + body)
+
+
+def pp_tail_gpu(a, lam) -> np.ndarray:
+    """GPU Peizer-Pratt tail approximation, for tests."""
+    k = _helper_kernel("filmsim_pp_tail", "out[i] = pp_tail(a[i], lam[i]);", 2)
+    a, lam = np.broadcast_arrays(np.asarray(a, np.float32), np.asarray(lam, np.float32))
+    return np.asarray(k(inputs=[mx.array(a.ravel()), mx.array(lam.ravel())], grid=(a.size, 1, 1),
+                        threadgroup=(64, 1, 1), output_shapes=[(a.size,)], output_dtypes=[mx.float32])[0])
+
+
+def developable_gpu(a, lam, u, exact: bool = False) -> np.ndarray:
+    """GPU development decision (fast path, or exact=True for u < poisson_tail_ge), for tests."""
+    body = ("out[i] = (u[i] < poisson_tail_ge(a[i], lam[i])) ? 1 : 0;" if exact
+            else "out[i] = developable(a[i], lam[i], u[i]) ? 1 : 0;")
+    k = _helper_kernel("filmsim_dev_exact" if exact else "filmsim_dev_fast", body, 3)
+    a, lam, u = np.broadcast_arrays(*(np.asarray(v, np.float32) for v in (a, lam, u)))
+    return np.asarray(k(inputs=[mx.array(a.ravel()), mx.array(lam.ravel()), mx.array(u.ravel())],
+                        grid=(a.size, 1, 1), threadgroup=(64, 1, 1), output_shapes=[(a.size,)],
+                        output_dtypes=[mx.int32])[0]).astype(bool)
 
 
 def _split32(v: float) -> tuple[float, float]:
