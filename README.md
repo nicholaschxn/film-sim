@@ -4,10 +4,10 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 2 of 8. The datasheet curves are digitized
-> (Step 1), and an analytic grain model now reproduces all five development curves
-> within 0.016 D (Step 2, awaiting checkpoint review). See [PLAN.md](PLAN.md) for
-> the full roadmap.
+> **Status:** early prototype, at Step 3 of 8. The datasheet curves are digitized
+> (Step 1), an analytic grain model reproduces all five development curves within
+> 0.016 D (Step 2), and a NumPy reference renderer draws the individual grains
+> (Step 3, awaiting checkpoint review). See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## How it works (planned)
 
@@ -38,6 +38,17 @@ each with Poisson photon absorption, a per-grain development threshold, and
 Boolean-model grain coverage. The worst error across all five curves is 0.016 density
 units, about two pixels on Kodak's graph. Details are in
 [`data/double_x_5222/README.md`](data/double_x_5222/README.md).
+
+### Grain: reference renderer
+
+![Uniform exposures rendered at three magnifications](docs/images/grain_patches_5222.png)
+
+The panels show uniform exposures rendered by the NumPy reference renderer at three
+magnifications. Every crystal comes from a deterministic hash of its position on the
+film, so the same seed always gives the same grain and adjacent tiles join
+seamlessly. At 0.1 µm per pixel you can see individual developed grains overlapping.
+At 6 µm per pixel (a 24 MP full frame) they average into film grain. Each patch's
+mean density matches the analytic model, within about 0.001 at 6 µm/px.
 
 ## Setup
 

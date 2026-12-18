@@ -130,3 +130,25 @@ develop.py            CLI entry point
   neither supports nor contradicts.
 - The datasheet's 9 min curve is out of family with the other four (see the data
   README). Don't tune toward it at the expense of the others.
+- **Reference renderer (Step 3, 2026-12-18):** `filmsim/grains.py` and
+  `filmsim/render_ref.py`.
+  - Each grain population has its own cell grid, side = 2 × its largest crystal radius
+    (`CELL_FACTOR`). The layout depends only on crystal sizes, so the same film carries
+    the same crystals whatever the exposure or development.
+  - Everything per crystal is hashed from (seed, population, cell x, cell y, index,
+    stream), using Wellons' `triple32` hash chained over the keys.
+  - Uniforms use 23 bits + ½, so they are exact in float32. Normals use Box-Muller,
+    clipped at |z| ≤ 5.
+  - Photon draw: N ~ Poisson(λ) by inverse CDF of a hashed uniform. "Developable" is
+    tested as `u < gammainc(ceil(k), λ)`, so N is never formed explicitly. Step 5
+    needs a Metal `gammainc`.
+  - Developed radius is g(t) × crystal radius. There is no separate per-grain random
+    developed size yet.
+  - Pixels are Newson-style Monte Carlo: Gaussian offsets (σ = 0.5 px by default),
+    hashed per global pixel index, so adjacent crops tile exactly.
+- **Monte Carlo cost finding (matters for Steps 5 and 8):** when pixels are much
+  larger than grains, Newson MC needs many samples before sampling noise drops below
+  grain noise. At 6 µm/px (24 MP full frame) σ_D settles only around n ≈ 2000. With
+  n = 32, σ_D is about 2.6× too high, although the mean stays unbiased. Pure per-pixel
+  MC at full resolution is far too slow for the < 10 s target. Plan a different
+  estimator for large pixels, and settle this before writing the Metal kernels.
