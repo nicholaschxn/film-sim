@@ -9,18 +9,14 @@ at the labelled axis values (they should sit exactly on the printed ticks/gridli
 
 from __future__ import annotations
 
-import csv
 import sys
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import digitize_5222 as dz  # noqa: E402
+import digitize_common as dc  # noqa: E402
 
 REPO = dz.REPO
 DATA = REPO / "data/double_x_5222"
@@ -28,39 +24,11 @@ OUT = REPO / "out/step1"
 
 
 def read(name):
-    with open(DATA / name) as f:
-        rows = [r for r in csv.reader(line for line in f if not line.startswith("#"))]
-    hdr, body = rows[0], rows[1:]
-    return {h: np.array([float(r[i]) for r in body]) for i, h in enumerate(hdr)}
+    return dc.read_csv(DATA / name)
 
 
-def panel(ax, img, xa, ya, xticks, yticks, series, crop=None, title=""):
-    ax.imshow(img, cmap="gray", vmin=0, vmax=255, interpolation="nearest")
-    for v in xticks:
-        ax.axvline(float(xa.to_pixel(v)), color="c", lw=0.6, ls="--", alpha=0.8)
-    for v in yticks:
-        ax.axhline(float(ya.to_pixel(v)), color="c", lw=0.6, ls="--", alpha=0.8)
-    for x, y in series:
-        ax.plot(xa.to_pixel(x), ya.to_pixel(y), ".", color="r", ms=2.5 if crop else 1.2)
-    if crop:
-        x0, y0, x1, y1 = crop
-        ax.set_xlim(x0, x1)
-        ax.set_ylim(y1, y0)
-    ax.set_title(title, fontsize=9)
-    ax.set_xticks([])
-    ax.set_yticks([])
-
-
-def figure(name, img, xa, ya, xt, yt, series, crops):
-    n = 1 + len(crops)
-    fig, axs = plt.subplots(1, n, figsize=(6 * n, 6), dpi=150)
-    axs = np.atleast_1d(axs)
-    panel(axs[0], img, xa, ya, xt, yt, series, title=f"{name}: full graph")
-    for ax, (label, c) in zip(axs[1:], crops):
-        panel(ax, img, xa, ya, xt, yt, series, crop=c, title=f"zoom: {label}")
-    fig.tight_layout()
-    fig.savefig(OUT / f"overlay_{name}.png")
-    plt.close(fig)
+def figure(*args):
+    dc.figure(OUT, *args)
 
 
 def gamma_check(d):
