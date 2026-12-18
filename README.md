@@ -4,13 +4,15 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 4 of 8. Done so far:
+> **Status:** early prototype, at Step 5 of 8. Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
 > - a NumPy reference renderer draws the individual grains (Step 3);
 > - the renderer's step-wedge densities match the analytic model within Monte Carlo
->   noise (Step 4, awaiting checkpoint review).
+>   noise (Step 4);
+> - a Metal GPU renderer (MLX) reproduces the reference grain for grain (Step 5,
+>   awaiting checkpoint review).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -65,6 +67,19 @@ closed-form model within Monte Carlo noise (χ² = 99 for 105 patches; typical
 uncertainty 0.003 D). The same renders reject a model with thresholds off by 3%, one
 without Poisson photon noise, and one with base + fog off by 0.005 D. This validates
 the renderer and the formula against each other.
+
+### GPU renderer
+
+[`filmsim/render_mlx.py`](filmsim/render_mlx.py) is a single Metal kernel (via
+`mx.fast.metal_kernel`) that generates the same hashed crystals as the NumPy
+reference and samples the same points.
+- **Match:** across 38,400 test pixels, including crops about 36 mm into the frame,
+  all but 5 are identical. Those 5 each differ by a single sample point, from float32
+  rounding at a grain's edge.
+- **Large pixels:** each pixel is sampled on a regular sub-pixel grid at 0.2 µm pitch.
+  This converges far faster than random Monte Carlo points.
+- **Speed:** a 24 MP frame takes about 1.5–3 minutes on an M1, about 400× faster than
+  the reference. Getting under 10 s is Step 8.
 
 ## Setup
 

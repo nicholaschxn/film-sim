@@ -162,3 +162,36 @@ develop.py            CLI entry point
     and base + fog + 0.005 (all p < 1e-250).
   - `tests/test_agreement.py` is the CI-sized version (11 steps at 6½ min, plus the
     wrong-model rejection).
+- **Large-pixel estimator (decided 2026-12-18): lattice sampling.** Each pixel averages
+  T over a regular L × L grid of points inside it (a pixel-sized box aperture).
+  - L comes from a physical pitch, `lattice_um = 0.2` (L = 30 at 6 µm/px). There,
+    pixel σ_T/T is within about 1–3% of converged (measured at log H −1.6 and −0.6,
+    L = 4…48).
+  - The Gaussian Newson mode stays available in both renderers.
+  - A box aperture gives more pixel noise than the old Gaussian σ = 0.5 px window
+    (σ_D 0.12 vs 0.08 at log H −1.6). Step 7 calibrates granularity anyway.
+- **MLX renderer (Step 5, 2026-12-18):** `filmsim/render_mlx.py`, a single
+  `mx.fast.metal_kernel` with one thread per output pixel.
+  - Each thread walks the cells that can reach its pixel and generates each crystal
+    once. Cheap rejects come before the threshold and photon draw. Coverage is stored
+    as bits. Images are processed in row bands, which join exactly.
+  - Same hashes and sample points as the reference. The match: 5 of 38,400 pixels
+    differ, each by one sample point (float32 rounding at disc edges), including
+    origins about 36 mm into the film.
+  - Precision rules:
+    - positions are relative to the pixel, with the cell size split hi + lo;
+    - the photon test uses an exact Chernoff shortcut, plus series / continued-fraction
+      `gammainc` with a Stirling-form prefactor;
+    - **use `metal::precise::log/exp` in the incomplete-gamma code.** Metal's default
+      versions are low precision even in MLX "safe" math mode, which made `gammainc`
+      about 1% wrong for a > 10⁴. Elsewhere, default precision is fine and about 40%
+      faster.
+  - Opaque grains only (opacity = 1). The lattice holds at most 32 × 32 points per
+    pixel in registers before spilling.
+  - GPU tests are in `tests/test_render_mlx.py` (`pytest.importorskip("mlx.core")`, so
+    CI skips them). The wedge on MLX gives χ² = 80 / 105 (p = 0.97).
+- **Speed (input for Step 8):** a 24 MP frame at 6 µm/px with a 30 × 30 lattice takes
+  about 80–190 s on this M1, depending on density. That's about 400× faster than the
+  NumPy reference, but 8–19× short of the 10 s target. Most of the cost is crystal
+  generation: about 7e9 crystals per full frame, regenerated about 3× because of pixel
+  margins.
