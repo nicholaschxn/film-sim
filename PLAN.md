@@ -189,25 +189,87 @@ with Xcode's Metal tools before optimizing. Also add a fast low-resolution previ
 
 ---
 
+## Colour phase (Steps 9–15)
+
+Second stock: KODAK VISION3 500T 5219 colour negative (H-1-5219, March 2022), printed to
+KODAK VISION Color Print Film 2383 (H-1-2383, March 2022). The same rules apply: steps
+in order, each ending in a checkpoint. The prototype's machinery (Boolean grain model,
+hashed grains, lattice renderer, spread, preview) is reused per emulsion layer.
+
+Keep track of the datasheet revision. The March 2022 5219 sheet describes an acetate
+base with **rem-jet backing** (older and newer sheets differ: some describe an
+anti-halation undercoat instead). CineStill-style halation comes from removing rem-jet.
+
+### Step 9 — Collect 5219 and 2383 datasheet data
+
+From both datasheets, digitize: the R/G/B characteristic curves, diffuse RMS
+granularity curves (R/G/B density and grain), MTF (R/G/B), spectral sensitivity of the
+three layers, and spectral dye densities (C/M/Y peak-normalized, midscale or visual
+neutral, and minimum density). Record the conditions: process (ECN-2 / ECP-2D),
+illuminant, exposure time, densitometry (Status M / Status A), and the text values
+(EI per light source, LAD aims).
+
+**Checkpoint:** every curve plotted over its original with no visible mismatch;
+conditions in `data/vision3_5219/README.md` and `data/vision_2383/README.md`.
+
+### Step 10 — Spectral exposure
+
+Turn the camera's linear RGB into spectra and the spectra into exposure of the three
+layers. Use spectral upsampling of camera RGB (Jakob & Hanika 2019) for reflectance-like
+colours times the scene illuminant, then integrate against each layer's spectral
+sensitivity. Anchor exposure like Step 6 (averaging meter, EI 500 at 3200 K).
+
+**Checkpoint:** upsampled spectra reproduce the camera XYZ within rounding; a neutral
+under 3200 K exposes the layers in the datasheet's balance; Kodak's EI 500 (3200 K)
+vs. EI 320 (5500 K + 85 filter) is reproduced within 1/3 stop.
+
+### Step 11 — Colour tone model
+
+Each layer gets the Boolean grain model of Step 2 (populations, Poisson absorption,
+thresholds), but developed grains form dye clouds with the datasheet's spectral dye
+densities, including unwanted absorptions and the coloured-coupler mask (minimum
+density). Status M densities are computed from the dye spectra, not assumed.
+
+**Checkpoint:** the R/G/B characteristic curves fitted within 0.05 D (provisional) from
+toe to shoulder; the midscale neutral spectrum matches the datasheet's.
+
+### Step 12 — Colour renderer
+
+Three-layer grain rendering (NumPy reference and MLX) with dye clouds; per-layer
+granularity and MTF calibrated as in Step 7.
+
+**Checkpoint:** rendered step wedge matches the analytic model (Step 4 style); R/G/B
+granularity within ~10% of Kodak's curves; MTF matches the R/G/B curves.
+
+### Step 13 — Interlayer effects and halation
+
+Development-inhibitor (DIR) coupling between layers, and halation: light reflected from
+the base re-exposing mainly the red-sensitive layer, with strength, radius, and falloff.
+Kodak publishes neither, so these are physical priors with adjustable parameters, off or
+at rem-jet levels by default. Tune against real test shots and CineStill photos when
+available.
+
+**Checkpoint:** defaults leave the Step 11 curves within target; halation and interlayer
+effects are visible, adjustable, and documented as unfitted.
+
+### Step 14 — Print on 2383 (output stage)
+
+Print the negative onto 2383: the negative's spectral transmittance under a printer
+lamp (with printer-light trims) exposes the print's layers, which use the 2383 tone
+model and dye spectra. The result is viewed under a xenon projector illuminant and
+converted to the display. A simple scanner output (like Step 6) stays available.
+
+**Checkpoint:** a neutral grey scale prints neutral; a LAD-density negative patch
+prints at 1.0 visual density; `python develop.py raw/photo.dng --stock 5219` looks
+believable.
+
+### Step 15 — Colour speed and preview
+
+Benchmark the colour pipeline and extend the statistical preview to three layers.
+
+**Checkpoint:** a preview in seconds; full-render timing documented.
+
 ## Later phases (not in the prototype)
-
-### Color (VISION3 500T 5219)
-
-- Three emulsion layers with per-layer characteristic curves and spectral sensitivities.
-- Spectral upsampling of camera RGB (Jakob & Hanika 2019) to drive layer exposure.
-- Dye clouds with datasheet spectral dye densities, including unwanted absorptions.
-- Interlayer coupling (development inhibition between layers), tuned against real
-  test shots since Kodak doesn't publish it.
-- Halation: reflected light from the base re-exposing mainly the red-sensitive layer,
-  with adjustable strength, radius, and falloff. Tuned against real CineStill photos.
-- Note: newer 5219 datasheets describe an anti-halation undercoat replacing remjet;
-  older ones describe remjet backing. CineStill is based on the remjet version, so
-  keep track of which revision each dataset comes from.
-
-### Output stage
-
-- Scanner simulation, and/or printing onto VISION Color Print Film 2383 using its
-  own datasheet (repeats exposure and development with the print stock's data).
 
 ### Validation against real film
 
