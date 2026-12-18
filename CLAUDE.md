@@ -286,3 +286,45 @@ develop.py            CLI entry point
   145 s before; peak memory 1.3 GB. CPU time is only 21 s, so the spread filters are
   cheap. The cause is the smaller calibrated crystals: 2.15× as many crystals per frame
   (ρ ∝ 1/s²). The 10 s target is now about 30× away.
+- **Speed (Step 8, 2026-12-18):** no Xcode on this Mac (CommandLineTools only), so no
+  Metal profiler. Profiling was done by ablating live code paths with
+  `scripts/bench_render.py`, which projects full-frame kernel time from a 64–128-row
+  strip at net D 0.3 / 1.0 / 1.6.
+  - **Photon test:** the exact `gammainc` cost about half the kernel time. Now:
+    Chernoff shortcuts → Peizer–Pratt normal approximation (default-precision math,
+    GPU error ≤ 6e-5) → the exact `gammainc` only when |u − PP| < 3e-4. Decisions are
+    identical: 0 of 4e6 differ in a test.
+  - **Cell bounds:** the cell range uses `reach = rdev + 0.01 µm` with no spare cells,
+    plus a position reject before the radius draw.
+  - **Result:** the full 48.8 MP frame takes 305 → 169 s and is bit-identical to Step 7.
+  - **Tried and dropped:** row-span coverage (slower). Lattice size matters little
+    (L 4 → 32: 158 → 221 s).
+  - **Remaining cost:** generating and testing about 1400 crystals per pixel. The
+    estimated arithmetic is ~1e13 ops per frame, ~8 s at peak, so the kernel runs at
+    ~5% efficiency. Under 10 s for exact grain would need a restructure (e.g.
+    cell-centric generation), to be profiled with Xcode first.
+- **Preview (Step 8):** `filmsim/preview.py`, `develop.py --preview` (binned 4 × 4 by
+  default).
+  - **Model:** exact mean T plus log-normal T noise (Gaussian in density) with the exact
+    lattice-pixel covariance, Σ (L−|kx|)(L−|ky|) C(a·|k + mL|) / L⁴, built from
+    `model.transmittance_covariance`.
+  - **Noise:** a correlation kernel from the zero-phase spectral square root,
+    interpolated per pixel over a log-exposure table (0.05 spacing). White noise is
+    hashed per global pixel (`PREVIEW_TAG`), so strips and crops join exactly. It is
+    not the same film as the full render.
+  - **Agreement with MLX:** pixel variance within 0.3%, and 48 µm granularity
+    13.85 vs 13.97. The GPU test is in `tests/test_render_mlx.py`.
+  - **Not matched:** full renders have a pixel-density skew of ~0.55 at 4.46 µm; the
+    preview has none.
+- **Pipeline threads:** strips are prepared in a `ThreadPoolExecutor`
+  (`PIPELINE_THREADS = 4`; scipy filters release the GIL).
+  - Renderers with `thread_safe = True` (the preview) also render in the pool; MLX
+    renders on the main thread while the pool prefetches.
+  - The output doesn't depend on scheduling.
+- **Timings (48.8 MP ProRAW, end to end):**
+
+  | Mode | Time | Peak memory |
+  |---|---|---|
+  | exact | 173 s | 1.3 GB |
+  | `--preview --bin 1` | 15 s | 2.2 GB |
+  | `--preview` | 5–6 s | — |

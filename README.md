@@ -4,7 +4,7 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 7 of 8. Done so far:
+> **Status:** early prototype, at Step 8 of 8. Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -14,8 +14,10 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 > - a Metal GPU renderer (MLX) reproduces the reference grain for grain (Step 5);
 > - `develop.py` turns a RAW photo into a developed, scanned black-and-white image
 >   (Step 6);
-> - grain and sharpness match Kodak's published RMS granularity and MTF (Step 7,
->   awaiting checkpoint review).
+> - grain and sharpness match Kodak's published RMS granularity and MTF (Step 7);
+> - speed: a full exact render is 1.8× faster, and a statistical preview develops a
+>   frame in about 5 s. The 10 s target is met by the preview only (Step 8, awaiting
+>   checkpoint review).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -105,8 +107,35 @@ reference and samples the same points.
   rounding at a grain's edge.
 - **Large pixels:** each pixel is sampled on a regular sub-pixel grid at 0.2 µm pitch.
   This converges far faster than random Monte Carlo points.
-- **Speed:** a 24 MP frame takes about 1.5–3 minutes on an M1, about 400× faster than
-  the reference. Getting under 10 s is Step 8.
+- **Speed:** a 48 MP frame takes about 3 minutes on an M1, hundreds of times faster than the
+  reference (see [Speed](#speed-and-preview)).
+
+### Speed and preview
+
+Timings on a fanless MacBook Air M1 (8 GB), a 48.8 MP iPhone ProRAW frame, end to end
+including the RAW decode:
+
+| Mode | Time | Grain |
+|---|---|---|
+| exact, full resolution | 173 s (was 305 s at Step 7) | every crystal |
+| `--preview --bin 1`, full resolution | 15 s | statistical |
+| `--preview` (binned 4 × 4, 2016 × 1512) | 5–6 s | statistical |
+
+- **Exact render:** a cheaper photon test and tighter cell bounds give a 1.8× speedup,
+  and the output is bit-identical to Step 7's. The test uses a Peizer–Pratt normal
+  approximation, with the exact incomplete gamma whenever the answer is within its
+  error bound. The frame still means about 7 × 10⁹ crystals, and the time depends on
+  film area more than on pixel count. Getting under 10 s would need a restructured
+  kernel, which the plan says to profile with Xcode's Metal tools first.
+- **Preview** ([`filmsim/preview.py`](filmsim/preview.py)): instead of placing
+  crystals, each pixel gets the model's exact mean density plus grain noise with the
+  exact pixel covariance of the full renderer, computed from the Boolean model.
+  Against full renders, pixel variance agrees within 0.3% and granularity through
+  Kodak's 48 µm aperture within 1%.
+  - Only mean and covariance are matched. Full renders have slightly skewed pixel
+    densities, which the preview lacks, so its grain looks a little softer at 100%.
+
+![The same 100% crop: exact render (left), statistical preview (right)](docs/images/step8_preview_vs_full.jpg)
 
 ### Real photos
 
@@ -120,8 +149,8 @@ python develop.py raw/photo.dng --jpeg
 ```
 
 Each frame is 36 mm wide on the film, so 4.5–9 µm per pixel, and every pixel is built
-from individually rendered silver grains. A 48 MP frame takes about 5 minutes on an M1
-(Step 8 is about speed).
+from individually rendered silver grains. A 48 MP frame takes about 3 minutes on an M1;
+`--preview` takes about 5 s.
 
 ![100% crop showing the grain](docs/images/step6_grain_crop.jpg)
 
@@ -133,7 +162,8 @@ reports how much of each photo that affects: 0–1% for these four.
 Options:
 - `--ev` exposure offset in stops;
 - `--time` development time (4, 5, 6½, 9 or 12 min);
-- `--bin 4` faster preview;
+- `--preview` statistical grain in seconds (binned 4 × 4 unless `--bin` is given);
+- `--bin 4` renders every crystal at a quarter of the resolution;
 - `--crop x,y,w,h` renders a region with exactly the grains of the full frame;
 - `--seed` picks a different piece of film.
 
