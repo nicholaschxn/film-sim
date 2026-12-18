@@ -1,0 +1,143 @@
+"""Step 11: fit the colour tone model to the VISION3 500T 5219 characteristic curves.
+
+Writes:
+  data/vision3_5219/tone_fit.json          fitted parameters, priors, errors, checks, sources
+  docs/images/step11_colour_tone.png       curves, errors, and the midscale neutral spectrum
+
+Checks printed: Status M R/G/B errors (target 0.05 D, toe to shoulder), the midscale
+neutral spectrum against the datasheet's, and D-min.
+
+Usage: python scripts/fit_tone_5219.py
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from filmsim import colour, densitometry, fit_colour  # noqa: E402
+
+TARGET = 0.05  # PLAN.md Step 11 provisional target
+COLOURS = {"B": "#257de0", "G": "#00b894", "R": "#f47230"}  # validated default slots 1-3
+TEXT, TEXT2, GRID, DATA = "#191919", "#666666", "#e6e6e6", "#b8b8b8"
+OUT_JSON = REPO / "data" / "vision3_5219" / "tone_fit.json"
+OUT_PNG = REPO / "docs" / "images" / "step11_colour_tone.png"
+
+
+def style(ax, title):
+    ax.set_title(title, loc="left", fontsize=11, color=TEXT)
+    ax.grid(True, color=GRID, lw=0.8)
+    ax.set_axisbelow(True)
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    for s in ("left", "bottom"):
+        ax.spines[s].set_color(TEXT2)
+    ax.tick_params(colors=TEXT2, labelsize=9)
+
+
+def figure(res, curves, mid):
+    stock = res.stock
+    fig, axs = plt.subplots(1, 3, figsize=(15.5, 4.6), gridspec_kw=dict(width_ratios=[1.15, 1.0, 1.15]))
+    le = np.linspace(-4.0, 1.0, 251)
+    model = colour.neutral_status_m(le, stock, 64)
+
+    ax = axs[0]
+    for j, ch in enumerate(colour.LAYERS):
+        x, d = curves[ch]
+        ax.plot(x, d, color=COLOURS[ch], lw=6, alpha=0.25, solid_capstyle="round")
+        ax.plot(le, model[:, j], color=COLOURS[ch], lw=2)
+        ax.annotate(f"{ch} (Status M)", (le[-1], model[-1, j]), xytext=(6, 0), textcoords="offset points",
+                    va="center", fontsize=9, color=TEXT)
+    ax.plot([], [], color=TEXT2, lw=6, alpha=0.3, label="datasheet (H-1-5219)")
+    ax.plot([], [], color=TEXT2, lw=2, label="model")
+    ax.legend(loc="upper left", frameon=False, fontsize=9)
+    ax.set_xlim(-4.1, 1.75)
+    ax.set_xlabel("log₁₀ exposure (lux-s, 3200 K)", color=TEXT2)
+    ax.set_ylabel("density", color=TEXT2)
+    style(ax, "A  Characteristic curves, three layers fitted jointly")
+
+    ax = axs[1]
+    ax.axhspan(-TARGET, TARGET, color="#f2f2f2", zorder=0)
+    ax.text(-3.95, TARGET - 0.004, f"target ±{TARGET:g}", fontsize=8.5, color=TEXT2, va="top")
+    pred = fit_colour.predict(stock, curves, 64)
+    for ch in colour.LAYERS:
+        x, d = curves[ch]
+        ax.plot(x, pred[ch] - d, color=COLOURS[ch], lw=1.6,
+                label=f"{ch}: worst {res.max_abs_error[ch]:.3f}")
+    ax.axhline(0, color=TEXT2, lw=0.8)
+    ax.set_ylim(-0.07, 0.06)
+    ax.legend(loc="lower right", frameon=False, fontsize=9, ncol=3, handlelength=1.2, columnspacing=1.0)
+    ax.set_xlabel("log₁₀ exposure (lux-s, 3200 K)", color=TEXT2)
+    ax.set_ylabel("model − datasheet (density)", color=TEXT2)
+    style(ax, "B  Fit error")
+
+    ax = axs[2]
+    wl = colour.WL
+    amounts = np.array(mid["dye_amounts"])
+    ax.plot(wl, colour.dye_curve("midscale_neutral"), color=DATA, lw=6, solid_capstyle="round")
+    ax.plot(wl, colour.spectral_density(amounts), color=TEXT, lw=2)
+    ax.plot([], [], color=DATA, lw=6, label="datasheet midscale neutral")
+    ax.plot([], [], color=TEXT, lw=2, label=f"model at log E {mid['log_exposure']:.2f} =")
+    ax.plot(wl, colour.dmin_spectrum(), color=TEXT2, lw=1.3, ls="--", label="   D-min (base + mask)")
+    for j, (ch, dye) in enumerate(zip(colour.LAYERS, colour.DYES)):
+        ax.plot(wl, amounts[j] * colour.dye_curve(dye), color=COLOURS[ch], lw=1.4,
+                label=f"   + {amounts[j]:.2f} × {dye} dye ({ch} layer)")
+    ax.legend(loc="upper right", frameon=False, fontsize=9)
+    ax.set_xlim(400, 800)
+    ax.set_ylim(-0.05, 2.25)
+    ax.set_xlabel("wavelength (nm)", color=TEXT2)
+    ax.set_ylabel("spectral density", color=TEXT2)
+    style(ax, f"C  Midscale neutral: RMS error {mid['rms_error']:.3f}")
+
+    fig.tight_layout()
+    OUT_PNG.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(OUT_PNG, dpi=110)
+    plt.close(fig)
+
+
+def main():
+    cfg = fit_colour.ColourFitConfig()
+    res = fit_colour.fit(cfg)
+    curves = fit_colour.load_curves(cfg)
+    stock = res.stock
+    mid = colour.midscale_check(stock)
+    dmin_curves = {ch: float(curves[ch][1][0]) for ch in colour.LAYERS}
+    dmin_model = dict(zip(colour.LAYERS, map(float, colour.neutral_status_m(float(curves["B"][0][0]), stock, 64))))
+    dmin_spectrum = dict(zip(colour.LAYERS, map(float, densitometry.status_m(colour.dmin_spectrum(), colour.WL))))
+    checks = {
+        "target_max_abs_density_error": TARGET,
+        "midscale_neutral": mid,
+        "d_min": {"curves": dmin_curves, "model_at_first_point": dmin_model,
+                  "status_m_of_dmin_spectrum": dmin_spectrum},
+        "fog_dye_amounts": {ch: s.developments[0].base_fog_density for ch, s in zip(colour.LAYERS, stock.layers)},
+        "max_dye_amounts": dict(zip(colour.LAYERS, map(float, stock.max_dye_amounts()))),
+    }
+    fit_colour.to_json(res, OUT_JSON, checks)
+    figure(res, curves, mid)
+
+    print(f"fit: {res.nfev} evaluations")
+    print("1. Status M curves, max |model - datasheet| (target 0.05):")
+    for ch in colour.LAYERS:
+        print(f"   {ch}: max {res.max_abs_error[ch]:.4f}, rms {res.rms_error[ch]:.4f}")
+    print(f"2. midscale neutral: log E {mid['log_exposure']:.3f}; dye amounts "
+          f"{np.round(mid['dye_amounts'], 3)} (best fit to the curve {np.round(mid['best_dye_amounts'], 3)})")
+    print(f"   spectral error {mid['band_nm'][0]:.0f}-{mid['band_nm'][1]:.0f} nm: rms {mid['rms_error']:.4f}, "
+          f"max {mid['max_abs_error']:.4f} (best possible with these dyes: rms {mid['rms_floor']:.4f})")
+    print("3. D-min: curves", {k: round(v, 3) for k, v in dmin_curves.items()},
+          "model", {k: round(v, 3) for k, v in dmin_model.items()},
+          "D-min spectrum alone", {k: round(v, 3) for k, v in dmin_spectrum.items()})
+    print("   fog dye amounts", {k: round(v, 4) for k, v in checks["fog_dye_amounts"].items()},
+          " ceilings", {k: round(v, 3) for k, v in checks["max_dye_amounts"].items()})
+    print("wrote", OUT_JSON.relative_to(REPO), "and", OUT_PNG.relative_to(REPO))
+
+
+if __name__ == "__main__":
+    main()
