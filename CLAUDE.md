@@ -60,6 +60,7 @@ Stack: `mlx`, `numpy`, `scipy`, `rawpy`, `matplotlib`, `tifffile`, `pytest`.
 data/double_x_5222/   digitized curves as CSV + source notes (README.md)
 data/vision3_5219/    same for VISION3 500T 5219 (colour negative)
 data/vision_2383/     same for VISION 2383 (colour print)
+data/filters/         camera filters (WRATTEN 2 No. 85 series)
 scripts/digitize_*.py datasheet digitizers (shared tools in digitize_common.py)
 filmsim/model.py      analytic exposure/density model
 filmsim/fit.py        fitting to datasheet curves
@@ -67,6 +68,8 @@ filmsim/grains.py     hashed grain generation
 filmsim/render_ref.py NumPy reference renderer
 filmsim/render_mlx.py MLX Metal renderer
 filmsim/pipeline.py   RAW → exposure → develop → scan
+filmsim/upsample.py   RGB → spectra (Jakob & Hanika 2019)
+filmsim/layers.py     three-layer colour exposure (5219)
 filmsim/measure.py    density, granularity, MTF measurement
 tests/                pytest
 notebooks/            calibration plots
@@ -361,3 +364,45 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     x axis is relative (tie it to lux-s through the density curves).
   - 2383 graphs are small (1 px = 0.016 D / 1.5 nm), and several curve pairs overlap
     within 1–3 px; the CSV headers and data READMEs record each resolution choice.
+- **Spectral exposure (Step 10, 2026-12-18):** `filmsim/upsample.py`, `filmsim/layers.py`,
+  checked by `scripts/spectral_exposure_5219.py` (writes
+  `docs/images/step10_spectral_exposure.png`).
+  - **Upsampling:** Jakob & Hanika 2019 sigmoid-polynomial reflectances,
+    r = S(c0 t² + c1 t + c2) on 360–830 nm, lit by the scene illuminant.
+    - Fitted with a vectorized Levenberg–Marquardt in CIELAB, starting from mid grey and
+      blending in the target.
+    - Colours are handled the PBRT-v4 way: illuminant-relative Rec.2020 RGB (the
+      illuminant maps to 1, 1, 1), scale = 2 × max channel, so the table is three cube
+      faces × 64 × 64 nodes.
+    - Any spectral integral (layer exposure, XYZ) is tabulated at the nodes and
+      interpolated bilinearly.
+    - The illuminant is a blackbody at the as-shot CCT, rounded to 50 K. Tables are
+      cached; one takes about 5 s to build.
+    - XYZ round trip over the sRGB gamut: worst relative error 6e-7. The only unfitted
+      nodes (ΔE > 0.01, under 1%) sit at the Rec.2020 primaries, which no reflectance
+      can reach.
+  - **Units (decided):** layer exposures are **3200 K-equivalent lux-s**,
+    H_k = ∫ h T S_k dλ / ρ_k, where ρ_k is the layer's response per lux-s of 3200 K
+    blackbody light.
+    - A grey surface under 3200 K exposes every layer at its photopic exposure, so each
+      layer's characteristic curve (measured with 3200 K light) can be read at H_k
+      directly.
+    - The anchor is the Step 6 averaging meter at EI 500 (Kodak's 3200 K rating).
+  - **Data:** S_k comes from `spectral_sensitivity.csv` and is zero outside the graph
+    (370–680 nm overall). The No. 85 filter is read exactly from Kodak's vector PDF by
+    `scripts/digitize_wratten85.py` into `data/filters/`. It covers 400–700 nm only and
+    is held constant outside.
+  - **Results:**
+    - 5500 K behind a No. 85 gives B −0.42, G −0.72, R −0.70 stop vs. 3200 K. The
+      ISO 5800-style combination √(G × slowest) gives EI 303, against Kodak's 320
+      (−0.08 stop).
+    - The No. 85's photopic factor is −0.66 stop, against Kodak's ⅔.
+    - Unfiltered 5500 K: B +1.37, G +0.16, R −0.52 stop.
+  - **Finding (not fixed):** the spectral-sensitivity graph and the 3200 K
+    characteristic curves agree on where D-min + 0.2 is reached for G (+0.04 log E)
+    and R (+0.07), but blue reads 0.20 log E faster on the spectral graph. A UV cut
+    explains only about 0.04 of that gap. The likely cause is interimage (DIR) effects:
+    spectral sensitivity is measured with narrow-band light, the curves with white
+    light. The 3200 K-equivalent units make the pipeline independent of the gap.
+    Revisit it in Step 13.
+  - **Speed:** a full 48 MP layer-exposure map takes about 10 s in NumPy.

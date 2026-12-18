@@ -5,8 +5,8 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 9, with
-> both colour datasheets digitized (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 10,
+> spectral exposure (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -20,7 +20,10 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 > - speed: a full exact render is 1.8× faster, and a statistical preview develops a
 >   frame in about 5 s. The 10 s target is met by the preview only (Step 8);
 > - the 5219 and 2383 datasheet curves (characteristic curves, granularity, MTF,
->   spectral sensitivity, dye densities) are digitized and checked (Step 9).
+>   spectral sensitivity, dye densities) are digitized and checked (Step 9);
+> - camera colours are turned into spectra and exposed onto the three colour layers;
+>   Kodak's daylight speed (EI 320 behind a No. 85 filter) is predicted from its
+>   tungsten speed within 0.1 stop (Step 10).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -170,6 +173,28 @@ Options:
 - `--crop x,y,w,h` renders a region with exactly the grains of the full frame;
 - `--seed` picks a different piece of film.
 
+### Colour: from camera RGB to three film layers
+
+![VISION3 500T layer sensitivities, a cross-check of two datasheet graphs, and layer exposure under three lights](docs/images/step10_spectral_exposure.png)
+
+Colour film has three layers, sensitive to blue, green and red light. To expose them,
+each pixel's colour becomes a smooth spectrum: the reflectance of
+[Jakob & Hanika (2019)](https://rgl.epfl.ch/publications/Jakob2019Spectral) that
+reproduces the camera's colour exactly, lit by the scene's light. That spectrum is
+weighted by each layer's sensitivity from Kodak's datasheet (A).
+
+- **Speed (C).** Kodak rates VISION3 500T at EI 500 under 3200 K tungsten and at EI 320
+  in daylight behind an orange No. 85 filter. Starting from the 500 alone, the layer
+  sensitivities and the No. 85's measured spectrum predict EI 303 in daylight, 0.08 stop
+  from Kodak's 320. Without the filter, daylight overexposes the blue layer by 1.4 stops,
+  which is the blue cast of tungsten film used outdoors.
+- **Cross-check (B).** Kodak's spectral-sensitivity graph also predicts where each layer
+  leaves base density under 3200 K. The green and red layers agree with the measured
+  curves within 0.07 log E. The blue layer reads 0.2 log E faster, probably because of
+  interlayer effects between narrow-band and white-light exposures. The simulation
+  measures layer exposure relative to 3200 K light, so this gap does not move its
+  colour balance.
+
 ## Setup
 
 ```bash
@@ -194,7 +219,10 @@ Kodak's technical data sheets are not redistributed here; each digitized curve i
 - KODAK VISION Color Print Film 2383 / 3383: Kodak Publication H-1-2383
   (digitized in [`data/vision_2383/`](data/vision_2383/README.md))
 
-All three are the March 2022 editions. Each `data/` README records the measurement
+- KODAK WRATTEN 2 No. 85-series filters: spectral transmittance sheet
+  (read in [`data/filters/`](data/filters/README.md))
+
+The three datasheets are the March 2022 editions. Each `data/` README records the measurement
 conditions and what was hard to trace.
 
 ## License
