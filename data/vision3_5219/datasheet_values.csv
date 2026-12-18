@@ -1,0 +1,21 @@
+# source: KODAK Publication H-1-5219, "KODAK VISION3 500T Color Negative Film 5219 / 7219", March 2022 (revised 3-22)
+# scalar values transcribed from the datasheet text and tables (not graphs)
+name,value,unit,conditions,page
+exposure_index_tungsten_3200k,500,ISO/ASA,"no filter; for incident or reflected meters, average subjects or an 18% grey card",1
+exposure_index_tungsten_3000k,500,ISO/ASA,"no filter (light-source table)",2
+exposure_index_daylight_5500k,320,ISO/ASA,"with KODAK WRATTEN 2 Optical Filter No. 85",1
+exposure_index_metal_halide,320,ISO/ASA,"with WRATTEN 2 No. 85",2
+exposure_index_hmi,320,ISO/ASA,"with WRATTEN 2 No. 85",2
+exposure_index_fluorescent_warm_white,320,ISO/ASA,"with CC30R + CC05M; starting-point recommendation",2
+exposure_index_fluorescent_cool_white,160,ISO/ASA,"with CC40R; starting-point recommendation",2
+exposure_index_fluorescent_unknown,250,ISO/ASA,"with CC30R + CC20Y when the lamp type is unknown",2
+color_balance_k,3200,K,"tungsten; +/- 200 K usable without correction filters",1
+exposure_table_fc_at_f2,10,footcandles,"tungsten; 24 fps, 180-degree shutter; average subjects (f/1.4 5 fc ... f/16 640 fc, doubling per stop)",2
+reciprocity_no_correction_min_s,0.001,s,"no filter or exposure correction needed from 1/1000 s ...",2
+reciprocity_no_correction_max_s,1,s,"... to 1 s",2
+process,ECN-2,,"KODAK Publication H-24.07, Module 7",2
+base,acetate with rem-jet backing,,"acetate safety base with rem-jet backing (this March 2022 revision)",1
+sensitometry_exposure_time_s,0.02,s,"1/50 s, 3200 K tungsten (sensitometric curves)",3
+spectral_sensitivity_exposure_time_s,0.04,s,"effective exposure 1/25 s; density 0.2 above D-min",4
+granularity_aperture_um,48,um,"diffuse rms granularity read with a microdensitometer",3
+lad_print_density,1.0,density,"LAD patch printed to a neutral grey of 1.0 visual density on print films",2
