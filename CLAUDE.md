@@ -115,8 +115,10 @@ develop.py            CLI entry point
   `data/double_x_5222/tone_fit.json` (regenerate with `scripts/fit_tone_5222.py`; a
   test checks the JSON matches a refit). Per-time thresholds and grain size are fitted
   independently at each development time.
-- **Fixed priors to revisit in Step 7:**
-  - crystal radii 0.50 / 0.25 µm, ln-sd 0.30;
+- **Fixed priors** (Step 2; the size scale was set in Step 7):
+  - crystal radii 0.3409 / 0.1705 µm: the Step 2 placeholders 0.50 / 0.25 scaled by
+    0.6819 to match Kodak's granularity. The ratio of 2 and the ln-sd 0.30 are still
+    priors;
   - quantum efficiency 0.3 (only its ratio to the threshold is identifiable);
   - developed radius ratio 1.3 at 6½ min (only density × ratio² is identifiable).
 
@@ -164,7 +166,8 @@ develop.py            CLI entry point
   - Validated against seed-to-seed scatter with 240 seeds: block SE / true SE =
     1.09 ± 0.05. The hash also showed no per-seed bias over 200 seeds.
   - `scripts/step_wedge_5222.py`: 21 steps × 5 development times, independent seeds.
-    Result: χ² = 99 / 105 (p = 0.65), typical error 0.003 D.
+    Result: χ² = 99 / 105 (p = 0.65), typical error 0.003 D. Rerun with the Step 7
+    calibrated stock: χ² = 95.0 / 105 (p = 0.75).
   - The same renders reject thresholds ±3%, photon absorption without Poisson noise,
     and base + fog + 0.005 (all p < 1e-250).
   - `tests/test_agreement.py` is the CI-sized version (11 steps at 6½ min, plus the
@@ -241,3 +244,45 @@ develop.py            CLI entry point
   - **Speed:** a 48.8 MP ProRAW frame at 4.46 µm/px (lattice 23) takes about 140 s,
     peak memory 1.6 GB. `--bin 4` takes about 60 s, because those pixels are big and
     capped at 32 × 32.
+- **Granularity (Step 7, 2026-12-18):** `model.rms_granularity` is exact for the Boolean
+  model. P(two points d apart both uncovered) = T² exp(Σ ρ E[P_dev · overlap area]).
+  That covariance is integrated over the aperture's set covariance, then
+  σ_D = σ_T / (T ln 10).
+  - Kodak's conditions: net D 1.0, 48 µm circular aperture, 6½ min. Kodak's number is
+    diffuse visual density; ours is the model's Status M density, an assumption
+    (silver is close to neutral).
+  - `measure.aperture_granularity` measures the same thing on rendered grain, with
+    the aperture scanned over a uniform patch. The renderer agrees with the analytic
+    value: 21.05 ± 0.05 vs 21.05 for the old stock (GPU test).
+  - The Step 2 radii gave 21, i.e. grain 1.5× too coarse. Granularity is proportional
+    to the crystal-size scale and the refit tone curve doesn't change (worst error
+    0.0166 D at every scale). So `scripts/calibrate_granularity_5222.py` solves for
+    the scale, 0.6819, by refit + brentq. The result is 14.00.
+  - Scaling the developed ratio g instead was rejected: it would need g < 1, silver
+    smaller than its crystal.
+  - Granularity at the other development times is a prediction:
+    4 min 11.4, 5 min 12.3, 9 min 15.5, 12 min 18.9.
+- **MTF (Step 7, 2026-12-18):** `filmsim/spread.py`.
+  - **Model:** scattering in linear light (two Gaussians: σ 2.33 / 6.96 µm, weights
+    0.35 / 0.65) × adjacency in log exposure (an unsharp mask, gain 0.235,
+    σ 106 µm). Small-signal response S(f)·A(f).
+  - **Fit** to `mtf.csv` in log response: 1.8% RMS, 4.9% worst, over 2.5–100 c/mm
+    (`scripts/mtf_5222.py` → `mtf_fit.json`). The rise above 100% (peak 124% near
+    5 c/mm) is the adjacency effect, so the model is only constrained above 2.5 c/mm.
+  - **Rendered check:** sine waves through the spread, rendered on MLX at 0.5 µm/px,
+    measured Kodak's way (slit mean T → density → effective exposure through the
+    curve → modulation). They match the fit within about 1% at 2.5–100 c/mm. Test
+    patterns sit at net D 1.0, an assumption: the datasheet doesn't state a level.
+  - **Pipeline:** the spread is applied to the exposure map before development, at the
+    pixel grid; `--no-spread` turns it off. Grain is rendered afterwards, so the spread
+    leaves granularity unchanged.
+  - **Exactness:** separable `gaussian_filter` (truncate 4) gives bit-identical crops
+    given `margin_px`. At 4.46 µm/px that margin is about 100 px, almost all of it for
+    the 106 µm adjacency kernel. Strips read that much extra input.
+  - **Caveat:** adjacency is really nonlinear (developer exhaustion). This linear
+    log-domain filter only reproduces the small-signal response, so strong edges get
+    multiplicative halos of up to about 24%.
+- **Speed after Step 7 (input for Step 8):** a 48.8 MP frame now takes 300 s, against
+  145 s before; peak memory 1.3 GB. CPU time is only 21 s, so the spread filters are
+  cheap. The cause is the smaller calibrated crystals: 2.15× as many crystals per frame
+  (ρ ∝ 1/s²). The 10 s target is now about 30× away.

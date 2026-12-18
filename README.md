@@ -4,7 +4,7 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 6 of 8. Done so far:
+> **Status:** early prototype, at Step 7 of 8. Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -13,8 +13,9 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   noise (Step 4);
 > - a Metal GPU renderer (MLX) reproduces the reference grain for grain (Step 5);
 > - `develop.py` turns a RAW photo into a developed, scanned black-and-white image
->   (Step 6, awaiting checkpoint review). Grain size is not yet calibrated against
->   Kodak's granularity (Step 7).
+>   (Step 6);
+> - grain and sharpness match Kodak's published RMS granularity and MTF (Step 7,
+>   awaiting checkpoint review).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -67,10 +68,32 @@ mean density matches the analytic model, within about 0.001 at 6 µm/px.
 
 The plot shows a virtual 21-step wedge at five development times: 105 patches, each
 rendered grain by grain with its own seed. Measured densities agree with the
-closed-form model within Monte Carlo noise (χ² = 99 for 105 patches; typical
+closed-form model within Monte Carlo noise (χ² = 95 for 105 patches; typical
 uncertainty 0.003 D). The same renders reject a model with thresholds off by 3%, one
 without Poisson photon noise, and one with base + fog off by 0.005 D. This validates
 the renderer and the formula against each other.
+
+### Grain and sharpness vs. Kodak
+
+![MTF: datasheet, fitted spread and rendered sine waves](docs/images/mtf_5222.png)
+
+**Granularity.** Kodak specifies Double-X as RMS granularity 14: the standard
+deviation of density, × 1000, read through a 48 µm aperture at net density 1.0.
+The grain model gives this number exactly by integrating the covariance between pairs
+of points in the grain pattern; no simulation is needed. The renderer measures the
+same thing on rendered grain and agrees within its 0.3% uncertainty. The first-guess crystal
+sizes gave 21, too coarse. Shrinking every crystal by a factor of 0.68 gives exactly
+14. The tone curve is unaffected, because the fit simply uses more, smaller crystals.
+
+**Sharpness (MTF).** Two effects in the emulsion shape how fine a detail the film
+records:
+- *light scattering*: a 2–7 µm blur that removes fine detail;
+- *adjacency effects during development*: these boost mid-size detail to 124% near
+  5 cycles/mm.
+
+Both are fitted to Kodak's curve (1.8% RMS) and applied to the exposure before the
+grains develop. Sine-wave test patterns, rendered grain by grain and measured the way
+Kodak measures film, land on the curve (red points).
 
 ### GPU renderer
 
@@ -97,12 +120,13 @@ python develop.py raw/photo.dng --jpeg
 ```
 
 Each frame is 36 mm wide on the film, so 4.5–9 µm per pixel, and every pixel is built
-from individually rendered silver grains. A 48 MP frame takes about 2½ minutes on an M1.
+from individually rendered silver grains. A 48 MP frame takes about 5 minutes on an M1
+(Step 8 is about speed).
 
 ![100% crop showing the grain](docs/images/step6_grain_crop.jpg)
 
-A 100% crop. The grain is real, but its strength is not yet matched to Kodak's
-published granularity; that is Step 7. Exposures above the datasheet's highest point
+A 100% crop. Grain strength matches Kodak's published granularity, and sharpness
+follows its MTF (see below). Exposures above the datasheet's highest point
 (3.5 stops over metered grey) use the model's extrapolated shoulder. `develop.py`
 reports how much of each photo that affects: 0–1% for these four.
 
