@@ -1,0 +1,90 @@
+"""Step 5 checkpoint: the MLX/Metal renderer matches the NumPy reference.
+
+GPU-only: skipped automatically where MLX is unavailable (e.g. GitHub Actions on Linux).
+"""
+
+import numpy as np
+import pytest
+from scipy.special import gammainc
+from scipy.stats import chi2
+
+mx = pytest.importorskip("mlx.core")
+
+from filmsim import fit, measure, model, render_mlx as M, render_ref as R  # noqa: E402
+from filmsim.datasheet import DATA_DIR  # noqa: E402
+
+pytestmark = pytest.mark.gpu
+
+
+@pytest.fixture(scope="module")
+def stock():
+    return fit.from_json(DATA_DIR / "double_x_5222/tone_fit.json")
+
+
+def covered_counts(res, n):
+    return np.rint((1.0 - res.grain_transmittance) * n).astype(int)
+
+
+def test_poisson_tail_matches_scipy():
+    a = np.concatenate([np.arange(1, 40), np.round(np.geomspace(40, 3e5, 60))])
+    lam_rel = np.linspace(-8, 8, 81)
+    A, Z = np.meshgrid(a, lam_rel, indexing="ij")
+    lam = np.maximum(A + Z * np.sqrt(A) + 0.3 * Z, 1e-3)
+    lam = np.concatenate([lam.ravel(), np.geomspace(1e-4, 50, 200)])
+    A = np.concatenate([A.ravel(), np.full(200, 3.0)])
+    got = M.poisson_tail_ge_gpu(A, lam).astype(np.float64)
+    want = gammainc(A, lam.astype(np.float32).astype(np.float64))
+    u_min = 0.5 * 2.0**-23
+    # where the hashed uniform can tell the difference, values must agree closely
+    mid = (want > u_min) & (want < 1 - u_min)
+    assert np.max(np.abs(got[mid] - want[mid]) / np.maximum(want[mid], 1e-3)) < 2e-4
+    # shortcuts may only return 0 / 1 where the decision cannot differ
+    assert np.all(want[got == 0.0] < u_min)
+    assert np.all(want[got == 1.0] > 1 - u_min)
+
+
+CASES = [
+    # (dev time, pixel µm, origin px, sampling kwargs)
+    (6.5, 6.0, (0, 0), dict(sampling="lattice", lattice=30)),
+    (4.0, 6.0, (3990, 5950), dict(sampling="lattice", lattice=30)),
+    (12.0, 2.0, (-300, 120), dict(sampling="lattice", lattice=10)),
+    (9.0, 0.5, (0, 0), dict(sampling="gaussian", n_samples=24)),
+    (6.5, 6.0, (2000, 0), dict(sampling="gaussian", n_samples=16)),
+]
+
+
+@pytest.mark.parametrize("t,pix,origin,kw", CASES)
+def test_matches_reference_pixel_by_pixel(stock, t, pix, origin, kw):
+    yy, xx = np.indices((32, 32))
+    H = 10 ** (-2.8 + 2.6 * xx / 31) * (1 + 0.3 * np.sin(yy / 4))  # gradient exposure map
+    a = R.render(H, stock, t, pix, origin_px=origin, seed=21, **kw)
+    b = M.render(H, stock, t, pix, origin_px=origin, seed=21, **kw)
+    n = b.stats["points_per_pixel"]
+    d = np.abs(covered_counts(a, n) - covered_counts(b, n))
+    # identical up to rare float32-vs-float64 rounding at a disc edge (one sample point)
+    assert d.max() <= 1
+    assert np.mean(d > 0) <= 0.005
+
+
+def test_bands_join_exactly(stock):
+    a = M.render(0.03, stock, 6.5, 6.0, shape=(40, 24), seed=5, band_rows=256)
+    b = M.render(0.03, stock, 6.5, 6.0, shape=(40, 24), seed=5, band_rows=7)
+    assert np.array_equal(a.grain_transmittance, b.grain_transmittance)
+
+
+def test_deterministic(stock):
+    a = M.render(0.03, stock, 6.5, 6.0, shape=(24, 24), seed=8)
+    b = M.render(0.03, stock, 6.5, 6.0, shape=(24, 24), seed=8)
+    c = M.render(0.03, stock, 6.5, 6.0, shape=(24, 24), seed=9)
+    assert np.array_equal(a.transmittance, b.transmittance)
+    assert not np.array_equal(a.transmittance, c.transmittance)
+
+
+def test_mlx_wedge_matches_model(stock):
+    steps = np.round(np.arange(-3.0, 0.0 + 1e-9, 0.3), 2)
+    z = []
+    for i, lh in enumerate(steps):
+        m = measure.patch_density(M.render(10**lh, stock, 6.5, 6.0, shape=(128, 128), seed=9000 + i).transmittance)
+        z.append((m.density - float(model.density(np.array([lh]), stock, 6.5, 64)[0])) / m.stderr)
+    z = np.array(z)
+    assert np.max(np.abs(z)) < 4 and chi2.sf(np.sum(z**2), z.size) > 1e-3

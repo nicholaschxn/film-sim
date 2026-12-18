@@ -1,3 +1,4 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["gpu: needs MLX / an Apple GPU (skipped automatically where MLX is missing)"]

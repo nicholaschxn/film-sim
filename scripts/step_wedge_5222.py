@@ -9,11 +9,14 @@ It also re-scores the same renders against deliberately wrong models, to show th
 comparison is sensitive enough to catch real mistakes.
 
 Writes docs/images/step_wedge_5222.png and out/step4/step_wedge.csv.
-Usage: python scripts/step_wedge_5222.py
+With --renderer mlx it renders on the GPU (lattice sampling, 256 x 256 px patches) and
+writes to out/step5/ instead.
+Usage: python scripts/step_wedge_5222.py [--renderer ref|mlx]
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import dataclasses
 import sys
@@ -62,12 +65,26 @@ def scale_thresholds(stock, factor):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--renderer", choices=["ref", "mlx"], default="ref")
+    args = ap.parse_args()
+    if args.renderer == "mlx":
+        from filmsim import render_mlx
+
+        def do_render(lh, t, seed):
+            return render_mlx.render(10**lh, stock, t, PIXEL_UM, shape=(256, 256), seed=seed)
+        out_dir, plot_path = REPO / "out/step5", REPO / "out/step5/step_wedge_mlx.png"
+    else:
+        def do_render(lh, t, seed):
+            return render_ref.render(10**lh, stock, t, PIXEL_UM, shape=SHAPE, seed=seed, n_samples=N_SAMPLES)
+        out_dir, plot_path = REPO / "out/step4", REPO / "docs/images/step_wedge_5222.png"
+
     stock = fit.from_json(REPO / "data/double_x_5222/tone_fit.json")
     rows = []
     t0 = time.time()
     for t in TIMES:
         for i, lh in enumerate(STEPS):
-            r = render_ref.render(10**lh, stock, t, PIXEL_UM, shape=SHAPE, seed=wedge_seed(t, i), n_samples=N_SAMPLES)
+            r = do_render(lh, t, wedge_seed(t, i))
             m = measure.patch_density(r.transmittance)
             rows.append((t, lh, m.density, m.stderr))
         print(f"{t:g} min rendered ({time.time() - t0:.0f} s)")
@@ -103,7 +120,6 @@ def main():
         _, c2w, _ = score(f)
         print(f"  {name:24s} chi2 {c2w:8.1f} / {dof}  p = {chi2.sf(c2w, dof):.2g}")
 
-    out_dir = REPO / "out/step4"
     out_dir.mkdir(parents=True, exist_ok=True)
     with open(out_dir / "step_wedge.csv", "w", newline="") as f:
         wtr = csv.writer(f)
@@ -122,7 +138,8 @@ def main():
         ax.plot(rows[sel, 1], rows[sel, 2], "o", ms=3.5, mfc="white", mec=c, mew=1.0)
         axz.plot(rows[sel, 1] + (k - 2) * 0.018, z_true[t], "o", ms=3.5, color=c)
     ax.set_ylabel("Density")
-    ax.set_title("Step wedge: reference renderer (circles) vs. analytic model (lines)", fontsize=10)
+    who = "MLX renderer" if args.renderer == "mlx" else "reference renderer"
+    ax.set_title(f"Step wedge: {who} (circles) vs. analytic model (lines)", fontsize=10)
     ax.legend(title="D-96 development", fontsize=8, title_fontsize=8, frameon=False, loc="upper left")
     ax.grid(alpha=0.25, lw=0.5)
     axz.axhspan(-2, 2, color="0.92", lw=0)
@@ -134,8 +151,8 @@ def main():
              f"typical std. error {np.median(rows[:, 3]):.4f} D", transform=axz.transAxes, fontsize=7.5, color="0.3")
     axz.grid(alpha=0.25, lw=0.5)
     fig.tight_layout()
-    fig.savefig(REPO / "docs/images/step_wedge_5222.png")
-    print("\nwrote docs/images/step_wedge_5222.png and out/step4/step_wedge.csv")
+    fig.savefig(plot_path)
+    print(f"\nwrote {plot_path.relative_to(REPO)} and {(out_dir / 'step_wedge.csv').relative_to(REPO)}")
 
 
 if __name__ == "__main__":
