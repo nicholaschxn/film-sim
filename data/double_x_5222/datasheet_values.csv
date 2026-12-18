@@ -1,0 +1,15 @@
+# source: KODAK Publication H-1-5222, "EASTMAN DOUBLE-X Negative Film 5222 / 7222", March 2022 (revised 3-22)
+# scalar values transcribed from the datasheet text and tables (not graphs)
+name,value,unit,conditions,page
+diffuse_rms_granularity,14,dimensionless (Kodak rms granularity = 1000 x sigma_D),"read at net diffuse visual density 1.0 with a 48 um aperture; tungsten exposure; D-96 at 21 C to recommended control gamma",2
+resolving_power_toc_1.6,32,lines/mm,"test-object contrast 1.6:1; method similar to ISO 6328-1982",2
+resolving_power_toc_1000,100,lines/mm,"test-object contrast 1000:1; method similar to ISO 6328-1982",2
+exposure_index_tungsten,200,ISO/ASA,"3200 K; for development to gamma 0.65",1
+exposure_index_daylight,250,ISO/ASA,"for development to gamma 0.65",1
+control_gamma_min,0.65,dimensionless,"recommended control gamma, Status M (blue) densitometry",2
+control_gamma_max,0.70,dimensionless,"recommended control gamma, Status M (blue) densitometry",2
+developer_temperature,21.0,C,"KODAK D-96, tolerance +/- 0.3 C (70 +/- 0.5 F)",2
+developer_time,7,min,"approximate starting point for continuous-immersion machine with spray agitation",2
+reciprocity_no_correction_min_s,0.0001,s,"no filter or exposure correction needed from 1/10000 s ...",2
+reciprocity_no_correction_max_s,1,s,"... to 1 s",2
+wratten_96_neutral_density,0.90,density,"3 stops",2

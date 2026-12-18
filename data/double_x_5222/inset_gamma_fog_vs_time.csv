@@ -1,0 +1,29 @@
+# source: KODAK Publication H-1-5222, "EASTMAN DOUBLE-X Negative Film 5222 / 7222", March 2022 (revised 3-22)
+# graph: inset 'Time-Gamma' and 'Time-Fog' inside 'Sensitometric Curves', page 3
+# processing: KODAK Developer D-96 at 21 C (70 F); densitometry: Status M (Blue) assumed (same graph)
+# x axis (development time, min): linear least-squares fit to ticks at px [208, 249, 291] = [4, 8, 12]; max residual 0.33 px
+# left y axis (gamma): linear, piecewise between ticks at px [391.5, 348, 309, 271.5] = [0.0, 0.4, 0.8, 1.2]  [tick spacing is uneven in the raster]
+# right y axis 'NET FOG DENSITY' is labelled 10 and 20; the '20' label is level with gamma 0.4,
+#   so net_fog_axis_units = gamma_axis_value * 50. Units are not stated; most likely density x 100
+#   (i.e. 20 = 0.20). The '10' tick sits ~2 px off this scale.
+# precision: LOW. Inset is ~150 x 120 px; 1 px = 0.1 min, ~0.01 gamma, ~0.5 fog-axis units.
+#   The fog trace runs along the bottom axis line. Use for trends and cross-checks only.
+# digitized by scripts/digitize_5222.py on 2026-12-18 (traced from the embedded raster graph)
+dev_time_min,gamma,net_fog_axis_units
+4,0.487,0.92
+4.5,0.508,0.92
+5,0.538,1.15
+5.5,0.569,1.38
+6,0.596,1.38
+6.5,0.628,1.38
+7,0.651,1.60
+7.5,0.684,1.84
+8,0.718,1.84
+8.5,0.749,2.19
+9,0.785,2.30
+9.5,0.810,2.53
+10,0.849,2.76
+10.5,0.883,3.22
+11,0.920,3.32
+11.5,0.958,3.68
+12,0.993,4.14
