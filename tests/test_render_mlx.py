@@ -134,3 +134,23 @@ def test_peizer_pratt_error_within_margin():
     lam = np.maximum(a + rng.uniform(-8, 8, a.size) * np.sqrt(a), 1e-3).astype(np.float32)
     err = np.abs(M.pp_tail_gpu(a, lam) - gammainc(a.astype(float), lam.astype(float)))
     assert err.max() < 3e-4 / 4  # PP_MARGIN with a safety factor
+
+
+@pytest.mark.parametrize("net_d", [0.3, 1.0, 1.6])
+def test_preview_covariance_matches_full_render(stock, net_d):
+    """The preview's lattice-pixel covariance formula agrees with the exact renderer."""
+    from filmsim import preview
+
+    p, L, n = 4.46, 23, 512
+    le = model.log_exposure_for_net_density(net_d, stock, 6.5)
+    T0, cov = preview.pixel_covariance(le, stock, 6.5, p, L)
+    v = []
+    for seed in range(4):
+        T = M.render(10.0**le, stock, 6.5, p, shape=(n, n), seed=seed, sampling="lattice",
+                     lattice=L).grain_transmittance.astype(float)
+        c = T - T.mean()
+        v.append([T.mean(), c.var(), 0.5 * (np.mean(c[:, 1:] * c[:, :-1]) + np.mean(c[1:] * c[:-1]))])
+    m = np.mean(v, axis=0)
+    assert m[0] == pytest.approx(T0, rel=2e-3)
+    assert m[1] == pytest.approx(cov[1, 1], rel=0.01)  # measured: within 0.2%
+    assert m[2] == pytest.approx(cov[1, 2], abs=0.1 * cov[1, 2] + 4 * m[1] / (n * 2))

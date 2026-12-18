@@ -2,7 +2,8 @@
 """Develop a RAW photo on simulated EASTMAN DOUBLE-X 5222.
 
     python develop.py raw/photo.dng                    # → out/photo_5222.tif
-    python develop.py raw/photo.dng --jpeg --bin 4     # quick preview + JPEG
+    python develop.py raw/photo.dng --preview --jpeg   # seconds: statistical grain, binned 4 x 4
+    python develop.py raw/photo.dng --jpeg --bin 4     # every crystal, at a quarter resolution
     python develop.py raw/photo.dng --crop 3000,2000,1024,1024 --ev +0.7
 
 See filmsim/pipeline.py for the exposure anchor and the scan curve.
@@ -34,7 +35,10 @@ def main(argv=None):
     ap.add_argument("--ei", type=float, default=None, help="meter exposure index (default: datasheet 250)")
     ap.add_argument("--ev", type=float, default=0.0, help="exposure offset in stops from the averaging meter")
     ap.add_argument("--seed", type=int, default=0, help="film seed (which grains)")
-    ap.add_argument("--bin", type=int, default=1, help="average N x N RAW pixels first (preview; same film size)")
+    ap.add_argument("--bin", type=int, default=None,
+                    help="average N x N RAW pixels first (same film size; default 1, or 4 with --preview)")
+    ap.add_argument("--preview", action="store_true",
+                    help="statistical grain (same mean and covariance as the full render) instead of every crystal")
     ap.add_argument("--crop", type=_crop, help="x,y,width,height in output pixels; grains match the full frame")
     ap.add_argument("--no-spread", action="store_true",
                     help="skip emulsion scattering/adjacency (the MTF), for comparison")
@@ -44,14 +48,15 @@ def main(argv=None):
 
     from filmsim import rawfile
 
-    out = args.output or Path("out") / f"{args.raw.stem}_5222.tif"
+    binning = args.bin if args.bin is not None else (4 if args.preview else 1)
+    out = args.output or Path("out") / f"{args.raw.stem}_5222{'_preview' if args.preview else ''}.tif"
     jpeg = None
     if args.jpeg:
         jpeg = out.with_suffix(".jpg") if args.jpeg is True else Path(args.jpeg)
     img = rawfile.load(args.raw)
     report = pipeline.develop(img, out, time_min=args.time, ei=args.ei, ev=args.ev, seed=args.seed,
-                              binning=args.bin, crop=args.crop, film_long_edge_mm=args.film_mm, jpeg_path=jpeg,
-                              use_spread=not args.no_spread)
+                              binning=binning, crop=args.crop, film_long_edge_mm=args.film_mm, jpeg_path=jpeg,
+                              use_spread=not args.no_spread, preview=args.preview)
     return report
 
 

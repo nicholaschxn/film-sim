@@ -184,6 +184,7 @@ class DevelopReport:
     crop: tuple[int, int, int, int] | None
     pixel_um: float
     lattice: int
+    renderer: str  # "mlx" (every crystal), "preview" (statistical grain) or "custom"
     time_min: float
     seed: int
     exposure: dict
@@ -201,18 +202,27 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
             ev: float = 0.0, seed: int = 0, binning: int = 1, crop: tuple[int, int, int, int] | None = None,
             film_long_edge_mm: float = FILM_LONG_EDGE_MM, jpeg_path=None, stock: model.Stock | None = None,
             strip_rows: int = 512, renderer=None, spread_model: spread.Spread | None = None,
-            use_spread: bool = True, log=print) -> DevelopReport:
+            use_spread: bool = True, preview: bool = False, log=print) -> DevelopReport:
     """Develop ``img`` and write a 16-bit greyscale TIFF (and optionally a JPEG).
 
     crop: (x, y, width, height) in output pixels (after binning). Grains keep their
     full-frame positions, so a crop is identical to the same region of a full render.
     renderer: a ``render(H, stock, time_min, pixel_um, shape=, exposure_offset=, origin_px=,
-    seed=, lattice=)`` callable. The default is the MLX renderer.
+    seed=, lattice=)`` callable. The default is the MLX renderer, which renders every
+    crystal; ``preview=True`` uses ``filmsim.preview`` instead (statistical grain with the
+    same mean and covariance, seconds instead of minutes).
     """
     import tifffile
 
     t0 = time.perf_counter()
-    if renderer is None:
+    if preview and renderer is not None:
+        raise ValueError("give either preview=True or a renderer, not both")
+    renderer_name = "preview" if preview else ("mlx" if renderer is None else "custom")
+    if preview:
+        from .preview import PreviewRenderer
+
+        renderer = PreviewRenderer()
+    elif renderer is None:
         from .render_mlx import render as renderer
     stock = fit.from_json(TONE_FIT_JSON) if stock is None else stock
     if use_spread and spread_model is None:
@@ -229,7 +239,7 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
         raise ValueError(f"crop {crop} outside the {full_w} x {full_h} frame")
     log(f"{img.metadata.get('source', '?')}: {full_w} x {full_h} px at {pixel_um:.2f} µm/px "
         f"(film {film_long_edge_mm:g} mm long edge), lattice {lattice} x {lattice}; "
-        f"rendering {w} x {h} px")
+        f"rendering {w} x {h} px{' (statistical preview grain)' if preview else ''}")
     log(f"  meter: mean Y {plan.meter_reading:.4g} → {plan.metered_lux_s:.4g} lux-s at EI {plan.ei:g}"
         f"{f', {ev:+g} EV' if ev else ''}; scan: D at meter {curve.d_metered:.3f}, γ {curve.gamma}")
 
@@ -263,7 +273,8 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
 
     report = DevelopReport(
         source=str(img.metadata.get("source", "")), output=str(out_path), shape=(h, w),
-        crop=tuple(crop) if crop else None, pixel_um=pixel_um, lattice=lattice, time_min=time_min, seed=seed,
+        crop=tuple(crop) if crop else None, pixel_um=pixel_um, lattice=lattice, renderer=renderer_name,
+        time_min=time_min, seed=seed,
         exposure={k: v for k, v in asdict(plan).items()},
         scan={"d_metered": curve.d_metered, "gamma": curve.gamma, "d_base": curve.d_base, "d_max": curve.d_max},
         spread=asdict(sp) if sp else None,
