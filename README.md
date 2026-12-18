@@ -4,10 +4,15 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 3 of 8. The datasheet curves are digitized
-> (Step 1), an analytic grain model reproduces all five development curves within
-> 0.016 D (Step 2), and a NumPy reference renderer draws the individual grains
-> (Step 3, awaiting checkpoint review). See [PLAN.md](PLAN.md) for the full roadmap.
+> **Status:** early prototype, at Step 4 of 8. Done so far:
+> - the datasheet curves are digitized (Step 1);
+> - an analytic grain model reproduces all five development curves within 0.016 D
+>   (Step 2);
+> - a NumPy reference renderer draws the individual grains (Step 3);
+> - the renderer's step-wedge densities match the analytic model within Monte Carlo
+>   noise (Step 4, awaiting checkpoint review).
+>
+> See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## How it works (planned)
 
@@ -49,6 +54,17 @@ film, so the same seed always gives the same grain and adjacent tiles join
 seamlessly. At 0.1 µm per pixel you can see individual developed grains overlapping.
 At 6 µm per pixel (a 24 MP full frame) they average into film grain. Each patch's
 mean density matches the analytic model, within about 0.001 at 6 µm/px.
+
+### Renderer vs. analytic model
+
+![Rendered step wedge vs. analytic model](docs/images/step_wedge_5222.png)
+
+The plot shows a virtual 21-step wedge at five development times: 105 patches, each
+rendered grain by grain with its own seed. Measured densities agree with the
+closed-form model within Monte Carlo noise (χ² = 99 for 105 patches; typical
+uncertainty 0.003 D). The same renders reject a model with thresholds off by 3%, one
+without Poisson photon noise, and one with base + fog off by 0.005 D. This validates
+the renderer and the formula against each other.
 
 ## Setup
 

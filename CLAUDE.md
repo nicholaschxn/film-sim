@@ -152,3 +152,13 @@ develop.py            CLI entry point
   n = 32, σ_D is about 2.6× too high, although the mean stays unbiased. Pure per-pixel
   MC at full resolution is far too slow for the < 10 s target. Plan a different
   estimator for large pixels, and settle this before writing the Metal kernels.
+- **Agreement test (Step 4, 2026-12-18):** `filmsim/measure.py: patch_density` gives
+  macro density (−log10 of mean T) with a block standard error over 8 × 8 blocks.
+  - Validated against seed-to-seed scatter with 240 seeds: block SE / true SE =
+    1.09 ± 0.05. The hash also showed no per-seed bias over 200 seeds.
+  - `scripts/step_wedge_5222.py`: 21 steps × 5 development times, independent seeds.
+    Result: χ² = 99 / 105 (p = 0.65), typical error 0.003 D.
+  - The same renders reject thresholds ±3%, photon absorption without Poisson noise,
+    and base + fog + 0.005 (all p < 1e-250).
+  - `tests/test_agreement.py` is the CI-sized version (11 steps at 6½ min, plus the
+    wrong-model rejection).
