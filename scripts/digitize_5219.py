@@ -363,8 +363,11 @@ def main():
         rows += [(name, f"{a:.1f}", f"{b:.4f}") for a, b in zip(gx, gy)]
     write("spectral_dye_density.csv", [
         "graph: 'Spectral Dye Density Curves', page 4 (right)",
-        "processing: ECN-2; D-mins subtracted; yellow, magenta and cyan are peak-normalized (Kodak's note)",
+        "processing: ECN-2; yellow, magenta and cyan are peak-normalized (Kodak's note) and net of D-min",
         "curve: yellow, magenta, cyan (single dyes, peak = 1.0), midscale_neutral, minimum (D-min, dashed)",
+        "midscale_neutral and minimum are total densities (D-min included): the neutral = 0.975 x minimum",
+        "  + 0.80 Y + 0.72 M + 0.75 C within 0.013 D rms, and its Status M densities (1.575 / 1.337 / 0.851",
+        "  B/G/R) lie on the characteristic curves at one log E, -1.61 +- 0.02 (checked in Step 11)",
         f"x axis: {xa.describe()}",
         f"y axis: {ya.describe()}",
         "curves cross repeatedly; each was traced alone through the crossings (straight-line",

@@ -38,7 +38,7 @@ measured the same way:
 | Spectral sensitivity | effective **1/25 s**; D = 0.2 above D-min | Status M |
 | MTF | 3200 K tungsten | Status M |
 | Granularity | not stated; 48 µm aperture (p.3 text) | diffuse rms, "modified measuring techniques" |
-| Spectral dye density | — | D-mins subtracted; single dyes peak-normalized |
+| Spectral dye density | — | single dyes peak-normalized and net of D-min; midscale neutral and D-min are total densities |
 
 **Speed (p.1–2):** EI 500 under 3200 K tungsten with no filter. In daylight it is EI 320
 with a WRATTEN 2 No. 85 filter. The No. 85 costs ⅔ stop, which suggests the film is
@@ -88,6 +88,13 @@ Spectral sensitivity peaks are at 404 nm (yellow-forming, log S 3.20), 550 nm
   magenta dips slightly below zero at about 445 nm, consistent with its coloured
   coupler being consumed. The midscale neutral overlaps cyan at 640–660 nm and touches
   it again at 740–760 nm. At the second touch, cyan keeps the upper branch, because
-  beyond 700 nm only cyan dye absorbs and the neutral should stay proportional to it.
-  Both overlaps are interpolated. D-min starts at 403 nm, where the axis ticks touch it.
+  beyond 700 nm only cyan dye absorbs, so the neutral should follow 0.75 × cyan plus the
+  small D-min there. Both overlaps are interpolated. D-min starts at 403 nm, where the
+  axis ticks touch it.
+- **Midscale neutral includes D-min** (found in Step 11; Kodak's note only says the
+  single dyes are peak-normalized). It equals 0.975 × D-min + 0.80 yellow + 0.72 magenta
+  + 0.75 cyan within 0.013 D RMS. Its Status M densities (B 1.575, G 1.337, R 0.851)
+  lie on the three characteristic curves at the same exposure, log E −1.61 ± 0.02. That
+  makes it the total density of a grey exposed there, and it checks this digitization
+  against the characteristic curves.
 - **Units:** spectral sensitivity is in erg/cm², not lux-s. Step 10 converts it.

@@ -1,7 +1,10 @@
 # source: KODAK Publication H-1-5219, "KODAK VISION3 500T Color Negative Film 5219 / 7219", March 2022 (revised 3-22)
 # graph: 'Spectral Dye Density Curves', page 4 (right)
-# processing: ECN-2; D-mins subtracted; yellow, magenta and cyan are peak-normalized (Kodak's note)
+# processing: ECN-2; yellow, magenta and cyan are peak-normalized (Kodak's note) and net of D-min
 # curve: yellow, magenta, cyan (single dyes, peak = 1.0), midscale_neutral, minimum (D-min, dashed)
+# midscale_neutral and minimum are total densities (D-min included): the neutral = 0.975 x minimum
+#   + 0.80 Y + 0.72 M + 0.75 C within 0.013 D rms, and its Status M densities (1.575 / 1.337 / 0.851
+#   B/G/R) lie on the characteristic curves at one log E, -1.61 +- 0.02 (checked in Step 11)
 # x axis: linear least-squares fit to ticks at px [96, 166.5, 237.5, 308, 379, 449.5, 520.5, 591, 662] = [400, 450, 500, 550, 600, 650, 700, 750, 800]; max residual 0.14 px
 # y axis: linear least-squares fit to ticks at px [79, 135.5, 192.5, 249, 305.5, 362.5, 418.5, 475.5, 532, 588.5, 645] = [1.8, 1.6, 1.4, 1.2, 1.0, 0.8, 0.6, 0.4, 0.2, 0.0, -0.2]; max residual 0.36 px
 # curves cross repeatedly; each was traced alone through the crossings (straight-line
@@ -13,7 +16,7 @@
 #   (the axis ticks inside the frame touch it) and ends at 795 nm
 # precision: 1 px = 0.71 nm, 0.0035 density
 # sampled every 2 nm over each traced range only
-# digitized by scripts/digitize_5219.py on 2026-12-18 (traced from the embedded raster graph)
+# digitized by scripts/digitize_5219.py on 2026-12-19 (traced from the embedded raster graph)
 curve,wavelength_nm,density
 yellow,401.5,0.5055
 yellow,402.0,0.5131
