@@ -1,0 +1,13 @@
+# source: KODAK Publication H-1-2383, "KODAK VISION Color Print Film 2383 / 3383", March 2022 (revised 3-22)
+# scalar values transcribed from the datasheet text and tables (not graphs)
+name,value,unit,conditions,page
+process,ECP-2E,,"text, page 3 ('Process this film in Process ECP-2E'); the graphs are labelled ECP-2D (and CP-2D on the dye graph)",3
+base,ESTAR polyester 120 um,,"0.0047 inch; no rem-jet; antihalation layer of solid-particle dyes under the emulsion",2
+layer_order,"blue/yellow (bottom), red/cyan, green/magenta (top)",,"from the support up, with interlayers",2
+printer_uv_filter,KODAK WRATTEN 2 No. 2B,,"overall filtration should include a UV-absorbing filter",2
+reciprocity_range_s,"0.1 to 0.00033",s,"exposure times from 1/10 s to almost 1/3000 s with little or no change in tone scale",3
+sensitometry_exposure_time_s,0.002,s,"1/500 s tungsten plus KODAK Heat Absorbing Glass No. 2043 (plus Series 1700 filter)",4
+spectral_sensitivity_exposure_time_s,0.02,s,"tungsten, 1/50 s; D = 1.0",5
+mtf_modulation_target,35,percent,"MTF measured with a 35% modulation target, tungsten 3200 K",4
+dye_normalization,visual neutral 1.0 under xenon arc,,"spectral dye density curves are normalized to form a visual neutral density of 1.0 for a xenon-arc viewing illuminant",5
+latent_image_trim_points,1 to 2,printer points,"neutral increase to compensate latent-image speed loss after long delays before processing",1
