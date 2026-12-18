@@ -36,6 +36,8 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0, help="film seed (which grains)")
     ap.add_argument("--bin", type=int, default=1, help="average N x N RAW pixels first (preview; same film size)")
     ap.add_argument("--crop", type=_crop, help="x,y,width,height in output pixels; grains match the full frame")
+    ap.add_argument("--no-spread", action="store_true",
+                    help="skip emulsion scattering/adjacency (the MTF), for comparison")
     ap.add_argument("--film-mm", type=float, default=pipeline.FILM_LONG_EDGE_MM,
                     help="film long edge in mm (default 36)")
     args = ap.parse_args(argv)
@@ -48,7 +50,8 @@ def main(argv=None):
         jpeg = out.with_suffix(".jpg") if args.jpeg is True else Path(args.jpeg)
     img = rawfile.load(args.raw)
     report = pipeline.develop(img, out, time_min=args.time, ei=args.ei, ev=args.ev, seed=args.seed,
-                              binning=args.bin, crop=args.crop, film_long_edge_mm=args.film_mm, jpeg_path=jpeg)
+                              binning=args.bin, crop=args.crop, film_long_edge_mm=args.film_mm, jpeg_path=jpeg,
+                              use_spread=not args.no_spread)
     return report
 
 

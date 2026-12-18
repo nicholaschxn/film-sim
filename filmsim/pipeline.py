@@ -29,6 +29,12 @@ a photographer would.
 Film format: the image's long edge is ``film_long_edge_mm`` (36 mm, a 35 mm still
 frame), so pixel pitch = 36 mm / long-edge pixels.
 
+Spread (Step 7)
+---------------
+Before development, the exposure map goes through ``filmsim.spread``: emulsion
+scattering and development adjacency, fitted to Kodak's MTF. It is applied at the
+pixel grid, so it only changes detail the photo actually has.
+
 Scan (a simple scanner curve, not a model of a scanner or print)
 ---------------------------------------------------------------
 1. Undo the negative's contrast: L = 0.18 · 10^((D − D_m) / γ). D_m is the analytic
@@ -50,12 +56,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import datasheet, fit, model, render_ref, spectral
+from . import datasheet, fit, model, render_ref, spectral, spread
 from .rawfile import LinearImage
 
 Q_FOCAL_PLANE = 0.65  # ISO 2720 / ISO 12232 lens/vignetting factor
 K_METER = 12.5  # reflected-light meter calibration constant (ISO 2720), cd·s/m²
 TONE_FIT_JSON = datasheet.DATA_DIR / "double_x_5222" / "tone_fit.json"
+MTF_FIT_JSON = datasheet.DATA_DIR / "double_x_5222" / "mtf_fit.json"
 DEFAULT_TIME_MIN = 6.5
 FILM_LONG_EDGE_MM = 36.0
 MAX_LATTICE = 32  # the kernel keeps up to 32 x 32 points in registers; coarser pitch beyond
@@ -181,6 +188,7 @@ class DevelopReport:
     seed: int
     exposure: dict
     scan: dict
+    spread: dict | None
     frac_above_datasheet: float  # fraction of pixels exposed above log E -0.4
     frac_clipped_raw: float  # fraction of pixels with a channel at the RAW white level
     seconds: float
@@ -192,7 +200,8 @@ class DevelopReport:
 def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, ei: float | None = None,
             ev: float = 0.0, seed: int = 0, binning: int = 1, crop: tuple[int, int, int, int] | None = None,
             film_long_edge_mm: float = FILM_LONG_EDGE_MM, jpeg_path=None, stock: model.Stock | None = None,
-            strip_rows: int = 512, renderer=None, log=print) -> DevelopReport:
+            strip_rows: int = 512, renderer=None, spread_model: spread.Spread | None = None,
+            use_spread: bool = True, log=print) -> DevelopReport:
     """Develop ``img`` and write a 16-bit greyscale TIFF (and optionally a JPEG).
 
     crop: (x, y, width, height) in output pixels (after binning). Grains keep their
@@ -206,6 +215,9 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
     if renderer is None:
         from .render_mlx import render as renderer
     stock = fit.from_json(TONE_FIT_JSON) if stock is None else stock
+    if use_spread and spread_model is None:
+        spread_model = spread.Spread.from_json(MTF_FIT_JSON)
+    sp = spread_model if use_spread else None
     plan = plan_exposure(img, ei, ev)
     curve = scan_curve(stock, time_min, plan.metered_lux_s)
 
@@ -222,6 +234,7 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
         f"{f', {ev:+g} EV' if ev else ''}; scan: D at meter {curve.d_metered:.3f}, γ {curve.gamma}")
 
     margin = render_ref.exposure_margin_px(stock, time_min, pixel_um, "lattice")
+    m_sp = sp.margin_px(pixel_um) if sp else 0
     out = np.empty((h, w), np.uint16)
     n_above = n_clip = 0
     log_e_max = SHOULDER_LOG_E
@@ -231,10 +244,16 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
                                                   x0 * binning:(x0 + w) * binning].max(axis=-1) >= img.white))
         # exposure for the strip plus a margin (clipped at the frame), so that crystals near
         # the strip edge are exposed as in a full-frame render: strips and crops join exactly
+        # (the spread filters need a further m_sp pixels of input to be exact)
         ey0, ey1 = max(0, y0 + r0 - margin), min(full_h, y0 + r1 + margin)
         ex0, ex1 = max(0, x0 - margin), min(full_w, x0 + w + margin)
-        raw = img.pixels[ey0 * binning:ey1 * binning, ex0 * binning:ex1 * binning]
+        sy0, sy1 = max(0, ey0 - m_sp), min(full_h, ey1 + m_sp)
+        sx0, sx1 = max(0, ex0 - m_sp), min(full_w, ex1 + m_sp)
+        raw = img.pixels[sy0 * binning:sy1 * binning, sx0 * binning:sx1 * binning]
         H = plan.exposure(bin_pixels(raw.astype(np.float32) / np.float32(img.white), binning))
+        if sp:
+            H = sp.apply(H, pixel_um)  # scattering and adjacency (Step 7)
+        H = H[ey0 - sy0:ey1 - sy0, ex0 - sx0:ex1 - sx0]
         off = (y0 + r0 - ey0, x0 - ex0)
         n_above += int(np.count_nonzero(H[off[0]:off[0] + r1 - r0, off[1]:off[1] + w] > 10.0**log_e_max))
         res = renderer(H, stock, time_min, pixel_um, shape=(r1 - r0, w), exposure_offset=off,
@@ -247,6 +266,7 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
         crop=tuple(crop) if crop else None, pixel_um=pixel_um, lattice=lattice, time_min=time_min, seed=seed,
         exposure={k: v for k, v in asdict(plan).items()},
         scan={"d_metered": curve.d_metered, "gamma": curve.gamma, "d_base": curve.d_base, "d_max": curve.d_max},
+        spread=asdict(sp) if sp else None,
         frac_above_datasheet=n_above / (h * w), frac_clipped_raw=n_clip / (h * w * binning * binning),
         seconds=time.perf_counter() - t0)
     out_path = Path(out_path)

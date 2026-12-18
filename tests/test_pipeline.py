@@ -132,6 +132,23 @@ def test_develop_writes_tiff_and_crop_matches(tmp_path: Path):
     np.testing.assert_array_equal(read_tiff(tmp_path / "crop.tif"), a[3:16, 5:25])
 
 
+def test_develop_with_spread_crop_and_strips_match(tmp_path: Path):
+    """With the spread filters on, strips and crops still equal the full frame exactly."""
+    from filmsim import spread
+
+    sp = spread.Spread((1.0, 2.0), (0.5, 0.5), 0.3, 5.0)  # small kernels, so margins fit the test image
+    yy, xx = np.indices((60, 80))
+    y = 0.02 + 0.3 * ((xx // 9 + yy // 7) % 2)  # checkerboard: lots of edges for the filters
+    img = daylight_image(np.repeat(y[..., None], 3, axis=2))
+    kw = dict(film_long_edge_mm=0.08, renderer=ref_renderer, spread_model=sp, log=lambda *a: None)  # 1 µm px
+    pipeline.develop(img, tmp_path / "full.tif", strip_rows=60, **kw)
+    a = read_tiff(tmp_path / "full.tif")
+    pipeline.develop(img, tmp_path / "crop.tif", crop=(30, 25, 20, 15), strip_rows=4, **kw)
+    np.testing.assert_array_equal(read_tiff(tmp_path / "crop.tif"), a[25:40, 30:50])
+    pipeline.develop(img, tmp_path / "nosp.tif", use_spread=False, strip_rows=60, **kw)
+    assert not np.array_equal(read_tiff(tmp_path / "nosp.tif"), a)
+
+
 def test_develop_jpeg(tmp_path: Path):
     pytest.importorskip("PIL")
     from PIL import Image
