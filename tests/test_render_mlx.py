@@ -102,3 +102,13 @@ def test_mlx_wedge_matches_model(stock):
         z.append((m.density - float(model.density(np.array([lh]), stock, 6.5, 64)[0])) / m.stderr)
     z = np.array(z)
     assert np.max(np.abs(z)) < 4 and chi2.sf(np.sum(z**2), z.size) > 1e-3
+
+
+def test_rendered_granularity_matches_analytic(stock):
+    """Step 7: RMS density through a 48 µm aperture on rendered grain vs model.rms_granularity."""
+    le = model.log_exposure_for_net_density(1.0, stock, 6.5)
+    g = [measure.aperture_granularity(M.render(10**le, stock, 6.5, 1.0, shape=(1536, 1536), seed=300 + i,
+                                               lattice=5).transmittance, 1.0).sigma_d for i in range(6)]
+    se = np.std(g, ddof=1) / np.sqrt(len(g))
+    want = model.rms_granularity(stock, 6.5)
+    assert abs(np.mean(g) - want) < max(4 * se, 0.01 * want)

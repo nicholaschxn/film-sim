@@ -187,3 +187,71 @@ def max_density(stock: Stock, time_min: float) -> float:
         mean_r2 = pop.radius_median**2 * np.exp(2 * pop.radius_sigma**2)
         total += pop.density * dev.opacity * np.pi * dev.developed_radius_ratio**2 * mean_r2
     return dev.base_fog_density + total / LN10
+
+
+# --------------------------------------------------------------------------- granularity
+
+
+def disc_overlap_area(d, radius):
+    """Area of the intersection of two discs of equal ``radius`` whose centres are ``d`` apart."""
+    d, R = np.broadcast_arrays(np.asarray(d, float), np.asarray(radius, float))
+    out = np.zeros(d.shape)
+    m = d < 2 * R
+    dm, Rm = d[m], R[m]
+    out[m] = 2 * Rm**2 * np.arccos(dm / (2 * Rm)) - 0.5 * dm * np.sqrt(4 * Rm**2 - dm**2)
+    return out
+
+
+def transmittance_covariance(d_um, log_exposure: float, stock: Stock, time_min: float, n_quad: int = 48):
+    """Cov(T(x), T(x + d)) of the grain transmittance field (opaque grains, base + fog excluded).
+
+    For a Boolean model the probability that two points d apart are both uncovered is
+    T² exp(Σ_p ρ_p E[P_dev π-free overlap area of the developed disc with its shift by d]),
+    so the covariance is T² (exp(...) - 1). It vanishes beyond twice the largest
+    developed radius.
+    """
+    dev = stock.development(time_min)
+    if dev.opacity != 1.0:
+        raise NotImplementedError("covariance implemented for opaque grains only")
+    d = np.asarray(d_um, float)
+    H = 10.0**log_exposure
+    K = stock.photons_per_um2_per_lux_s
+    expo = np.zeros(d.shape)
+    for pop, k_med in zip(stock.populations, dev.threshold_median, strict=True):
+        r, w = _lognormal_nodes(pop.radius_median, pop.radius_sigma, n_quad)
+        pdev = p_developable(pop.quantum_efficiency * K * np.pi * r**2 * H, k_med, pop.threshold_sigma)
+        overlap = disc_overlap_area(d[..., None], dev.developed_radius_ratio * r)
+        expo += pop.density * np.sum(pdev * w * overlap, axis=-1)
+    T = 10.0 ** -float(net_density(np.array([log_exposure]), stock, time_min, n_quad)[0])
+    return T * T * np.expm1(expo)
+
+
+def log_exposure_for_net_density(target: float, stock: Stock, time_min: float, n_quad: int = 48) -> float:
+    from scipy.optimize import brentq
+
+    def f(le):
+        return float(net_density(np.array([le]), stock, time_min, n_quad)[0]) - target
+
+    return brentq(f, -5.0, 3.0, xtol=1e-10)
+
+
+def rms_granularity(stock: Stock, time_min: float, net_density_target: float = 1.0,
+                    aperture_diameter_um: float = 48.0, n_quad: int = 48) -> float:
+    """RMS density fluctuation σ_D through a circular aperture, at a given net density.
+
+    Var(T_A) = (1/|A|²) ∫ C(d) g_A(d) 2πd dd, where g_A is the aperture's set covariance
+    (overlap area of the aperture with its shift by d). σ_D = σ_T / (T ln 10) to first
+    order. Kodak's "diffuse rms granularity" is 1000 σ_D (H-1-5222: 14 at net D 1.0,
+    48 µm aperture).
+    """
+    le = log_exposure_for_net_density(net_density_target, stock, time_min, n_quad)
+    dev = stock.development(time_min)
+    # covariance range: twice the largest developed radius that matters (6 sd of ln r; the
+    # renderer clips crystals at 5 sd). Quadrature nodes beyond it carry negligible weight.
+    r_hi = max(p.radius_median * np.exp(6.0 * p.radius_sigma) for p in stock.populations)
+    d = np.linspace(0.0, 2 * dev.developed_radius_ratio * r_hi, 4001)
+    cov = transmittance_covariance(d, le, stock, time_min, n_quad)
+    a = 0.5 * aperture_diameter_um
+    var = np.trapezoid(cov * disc_overlap_area(d, a) * 2 * np.pi * d, d) / (np.pi * a * a) ** 2
+    T = 10.0**-net_density_target
+    return float(np.sqrt(var) / (T * LN10))

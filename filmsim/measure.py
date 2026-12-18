@@ -1,4 +1,4 @@
-"""Measurements on rendered film: macro density (Step 4); granularity and MTF later (Step 7)."""
+"""Measurements on rendered film: macro density (Step 4), granularity and MTF (Step 7)."""
 
 from __future__ import annotations
 
@@ -37,3 +37,45 @@ def patch_density(transmittance: np.ndarray, blocks_per_side: int = 8) -> PatchD
     t = float(means.mean())
     se_t = float(means.std(ddof=1) / np.sqrt(means.size))
     return PatchDensity(-np.log10(t), se_t / (t * LN10), t, se_t, means.size)
+
+
+# --------------------------------------------------------------------------- granularity
+
+
+@dataclass(frozen=True)
+class Granularity:
+    sigma_d: float  # RMS of density read through the aperture (Kodak's number is 1000 x this)
+    stderr: float  # approximate standard error of sigma_d
+    mean_density: float
+    n_independent: float  # patch area / aperture area
+
+
+def disc_kernel(diameter_um: float, pixel_um: float, supersample: int = 8) -> np.ndarray:
+    """Normalised circular aperture on the pixel grid (pixel coverage by supersampling)."""
+    r_px = 0.5 * diameter_um / pixel_um
+    n = int(np.ceil(r_px)) + 1
+    s = (np.arange(supersample) + 0.5) / supersample - 0.5
+    y = (np.arange(-n, n + 1)[:, None, None, None] + s[None, None, :, None])
+    x = (np.arange(-n, n + 1)[None, :, None, None] + s[None, None, None, :])
+    k = ((x**2 + y**2) <= r_px**2).mean(axis=(2, 3))
+    return k / k.sum()
+
+
+def aperture_granularity(transmittance: np.ndarray, pixel_um: float, aperture_um: float = 48.0) -> Granularity:
+    """RMS density through a circular aperture scanned over a uniform patch.
+
+    The aperture is placed at every pixel where it fits inside the patch, and the
+    standard deviation of D = -log10(mean T inside the aperture) is taken. This is
+    what a microdensitometer scan reports. The standard error uses the number of
+    independent aperture areas: se ≈ σ / sqrt(2 n).
+    """
+    from scipy.signal import fftconvolve
+
+    T = np.asarray(transmittance, float)
+    k = disc_kernel(aperture_um, pixel_um)
+    TA = fftconvolve(T, k, mode="valid")
+    D = -np.log10(TA)
+    n = TA.size * pixel_um**2 / (np.pi * (0.5 * aperture_um) ** 2)
+    sd = float(D.std())
+    return Granularity(sd, sd / np.sqrt(2 * max(n, 1.0)), float(-np.log10(T.mean())), float(n))
+

@@ -67,3 +67,32 @@ def test_photons_per_lux_second():
     # a narrow band at the V(λ) peak: 1 lux-s of 555 nm light carries 1/683 J/m²
     narrow = units.photons_per_um2_per_lux_s(5500.0, band_nm=(554.0, 556.0))
     assert narrow > 0
+
+
+# --------------------------------------------------------------------------- granularity (Step 7)
+
+
+def test_covariance_at_zero_is_bernoulli_variance():
+    from filmsim import fit, pipeline
+
+    stock = fit.from_json(pipeline.TONE_FIT_JSON)
+    le = -1.3
+    T = 10 ** -model.net_density(np.array([le]), stock, 6.5)[0]
+    c0 = model.transmittance_covariance(np.array([0.0, 50.0]), le, stock, 6.5)
+    assert c0[0] == pytest.approx(T * (1 - T), rel=1e-9)  # a point is either covered or not
+    assert c0[1] == 0.0  # beyond twice the largest grain
+
+
+def test_disc_overlap_area():
+    assert model.disc_overlap_area(0.0, 2.0) == pytest.approx(np.pi * 4)
+    assert model.disc_overlap_area(4.0, 2.0) == 0.0
+    assert model.disc_overlap_area(2.0, 1.0) == 0.0
+
+
+def test_fitted_stock_reproduces_kodak_granularity():
+    """Crystal-size scale calibrated to H-1-5222's diffuse rms granularity 14 (Step 7)."""
+    from filmsim import fit, pipeline
+
+    stock = fit.from_json(pipeline.TONE_FIT_JSON)
+    g = 1000 * model.rms_granularity(stock, 6.5)
+    assert g == pytest.approx(pipeline.datasheet_value("diffuse_rms_granularity"), rel=0.01)
