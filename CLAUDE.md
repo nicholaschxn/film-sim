@@ -58,6 +58,9 @@ Stack: `mlx`, `numpy`, `scipy`, `rawpy`, `matplotlib`, `tifffile`, `pytest`.
 
 ```
 data/double_x_5222/   digitized curves as CSV + source notes (README.md)
+data/vision3_5219/    same for VISION3 500T 5219 (colour negative)
+data/vision_2383/     same for VISION 2383 (colour print)
+scripts/digitize_*.py datasheet digitizers (shared tools in digitize_common.py)
 filmsim/model.py      analytic exposure/density model
 filmsim/fit.py        fitting to datasheet curves
 filmsim/grains.py     hashed grain generation
@@ -92,6 +95,18 @@ develop.py            CLI entry point
 7. **Granularity and MTF** — match Kodak's RMS granularity (~10%) and MTF; re-check
    the tone fit.
 8. **Speed** — 24 MP frame end to end, provisional target < 10 s; add a preview mode.
+
+Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
+
+9. **Collect 5219 and 2383 datasheet data** — checkpoint: every curve plotted over
+   its original with no visible mismatch; conditions in both data READMEs.
+10. **Spectral exposure** — camera RGB → spectra → three-layer exposure; checkpoint:
+    EI 500 at 3200 K vs. 320 at 5500 K + No. 85 within ⅓ stop.
+11. **Colour tone model** — per-layer grain + dye clouds; R/G/B within 0.05 D.
+12. **Three-layer renderer** (reference + MLX).
+13. **Interlayer effects and halation** (unfitted priors).
+14. **Printing on 2383** — neutral prints neutral; LAD prints at 1.0; `--stock 5219`.
+15. **Colour speed and preview.**
 
 ## Conventions to record here as they're decided
 
@@ -328,3 +343,21 @@ develop.py            CLI entry point
   | exact | 173 s | 1.3 GB |
   | `--preview --bin 1` | 15 s | 2.2 GB |
   | `--preview` | 5–6 s | — |
+- **Colour datasheets (Step 9, 2026-12-18):** `scripts/digitize_5219.py` and
+  `scripts/digitize_2383.py` write `data/vision3_5219/` and `data/vision_2383/`.
+  `scripts/check_overlay_colour.py` writes overlays to `out/step9/` (gitignored).
+  - Shared tools in `scripts/digitize_common.py`: `trace_crossing` /
+    `trace_crossing_rows` follow one curve through crossings (straight-line prediction,
+    merged runs coasted over); `remove_grid`; `split_by_component_size` (dots vs.
+    lines vs. letters). The 5222 CSVs regenerate byte-identical.
+  - Lessons: the column tracer's row mode (`trace(steep=...)`) runs past its x stop and
+    swaps lines at crossings, so cut column passes where a flank begins and row-trace
+    the flank. Where two lines cross at a shallow angle, trace both sides and
+    interpolate the crossing. Overlays hide branch swaps on near-vertical flanks;
+    `tests/test_datasheet_colour.py` checks second differences, layer order and
+    monotonicity to catch them.
+  - Conditions differ: 5219 is ECN-2, Status M, 3200 K 1/50 s; 2383 graphs are
+    ECP-2D (text says ECP-2E), Status A, 1/500 s + heat glass. 5219's granularity
+    x axis is relative (tie it to lux-s through the density curves).
+  - 2383 graphs are small (1 px = 0.016 D / 1.5 nm), and several curve pairs overlap
+    within 1–3 px; the CSV headers and data READMEs record each resolution choice.

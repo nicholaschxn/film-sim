@@ -4,7 +4,9 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 8 of 8. Done so far:
+> **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 9, with
+> both colour datasheets digitized (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -16,8 +18,9 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   (Step 6);
 > - grain and sharpness match Kodak's published RMS granularity and MTF (Step 7);
 > - speed: a full exact render is 1.8× faster, and a statistical preview develops a
->   frame in about 5 s. The 10 s target is met by the preview only (Step 8, awaiting
->   checkpoint review).
+>   frame in about 5 s. The 10 s target is met by the preview only (Step 8);
+> - the 5219 and 2383 datasheet curves (characteristic curves, granularity, MTF,
+>   spectral sensitivity, dye densities) are digitized and checked (Step 9).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -185,8 +188,14 @@ Kodak's technical data sheets are not redistributed here; each digitized curve i
 `data/` names its source publication. You can get them from Kodak:
 
 - EASTMAN DOUBLE-X Negative Film 5222 / 7222: Kodak Publication H-1-5222
-- KODAK VISION3 500T Color Negative Film 5219 / 7219
-- KODAK VISION Color Print Film 2383 / 3383
+  (digitized in [`data/double_x_5222/`](data/double_x_5222/README.md))
+- KODAK VISION3 500T Color Negative Film 5219 / 7219: Kodak Publication H-1-5219
+  (digitized in [`data/vision3_5219/`](data/vision3_5219/README.md))
+- KODAK VISION Color Print Film 2383 / 3383: Kodak Publication H-1-2383
+  (digitized in [`data/vision_2383/`](data/vision_2383/README.md))
+
+All three are the March 2022 editions. Each `data/` README records the measurement
+conditions and what was hard to trace.
 
 ## License
 
