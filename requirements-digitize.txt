@@ -1,0 +1,2 @@
+# Only needed to re-run scripts/digitize_5222.py (reads the Kodak PDF)
+pymupdf==2.3
