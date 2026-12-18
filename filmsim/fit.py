@@ -17,7 +17,8 @@ fixed (``FIXED``):
 * rho and g only appear as the product rho * g^2, so g is fixed at the reference
   development time and only the *ratio* g(t)/g(t_ref) is fitted.
 
-Step 7 (granularity and MTF) pins these down, and the tone fit is then re-run.
+Step 7 pinned the crystal-size scale with Kodak's RMS granularity (the tone fit is
+unchanged by it to 0.0002 D); the size ratio, spread, q and g(t_ref) remain priors.
 """
 
 from __future__ import annotations
@@ -49,13 +50,16 @@ class FitConfig:
     times: tuple[float, ...] = (4.0, 5.0, 6.5, 9.0, 12.0)
     reference_time: float = 6.5
     developed_radius_ratio_ref: float = 1.3  # g at the reference time (fixed)
-    # Two blended crystal populations (fast/large + slow/small). Sizes and quantum
-    # efficiency are fixed priors (see module docstring and data/double_x_5222/README.md).
+    # Two blended crystal populations (fast/large + slow/small). Quantum efficiency and the
+    # size *ratio* and spread are fixed priors (see module docstring). The size scale is set
+    # by Kodak's RMS granularity (Step 7): the Step 2 placeholders 0.50 / 0.25 µm times
+    # 0.6819, from scripts/calibrate_granularity_5222.py (granularity 14 at net D 1.0,
+    # 48 µm aperture, 6½ min; H-1-5222 p.2).
     populations: tuple[PopulationPrior, ...] = (
-        PopulationPrior(radius_median=0.50, radius_sigma=0.30, density0=0.5, q0=0.3, sigma_k0=0.5,
-                        k_med0=20.0, q_fixed=0.3),
-        PopulationPrior(radius_median=0.25, radius_sigma=0.30, density0=8.0, q0=0.3, sigma_k0=1.8,
-                        k_med0=75.0, q_fixed=0.3),
+        PopulationPrior(radius_median=0.3409, radius_sigma=0.30, density0=1.0, q0=0.3, sigma_k0=0.35,
+                        k_med0=9.3, q_fixed=0.3),
+        PopulationPrior(radius_median=0.1705, radius_sigma=0.30, density0=18.0, q0=0.3, sigma_k0=1.9,
+                        k_med0=35.0, q_fixed=0.3),
     )
     log_exposure_range: tuple[float, float] = (-3.0, 0.0)
     n_quad: int = 32  # Gauss-Hermite nodes during the fit (checked at 64 afterwards)

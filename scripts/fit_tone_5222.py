@@ -49,13 +49,17 @@ def main():
 
     notes = {
         "fixed_priors": {
-            "radius_median_um / radius_sigma": "placeholders, to be set by the granularity fit in Step 7",
+            "radius_median_um": "Step 2 placeholders 0.50 / 0.25 scaled by 0.6819 to match Kodak's RMS "
+                                "granularity 14 (scripts/calibrate_granularity_5222.py)",
+            "radius_sigma": "0.30 for both populations (prior)",
             "quantum_efficiency": "0.3 for both populations; trades off against threshold_median (see fit.py)",
             "developed_radius_ratio at 6.5 min": "1.3; only density * ratio^2 is identifiable from mean density",
             "base_fog_density": "shared base + net fog(t) from the datasheet time-fog inset (axis units x 0.01)",
         },
         "gamma_max_slope_1logE": {f"{t:g}": {"datasheet_digitized": a, "model": b} for t, (a, b) in gam.items()},
         "max_density_all_developed": {f"{t:g}": model.max_density(stock, t) for t in cfg.times},
+        "rms_granularity_1000sigmaD_netD1_48um": {f"{t:g}": 1000 * model.rms_granularity(stock, t)
+                                                  for t in cfg.times},
         "generated_by": "scripts/fit_tone_5222.py",
     }
     fit.to_json(res, REPO / "data/double_x_5222/tone_fit.json", notes)
