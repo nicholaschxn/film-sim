@@ -5,8 +5,8 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 10,
-> spectral exposure (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 11,
+> the colour tone model (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -23,7 +23,9 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   spectral sensitivity, dye densities) are digitized and checked (Step 9);
 > - camera colours are turned into spectra and exposed onto the three colour layers;
 >   Kodak's daylight speed (EI 320 behind a No. 85 filter) is predicted from its
->   tungsten speed within 0.1 stop (Step 10).
+>   tungsten speed within 0.1 stop (Step 10);
+> - each colour layer's grains form dyes; the R/G/B densities computed from Kodak's dye
+>   spectra match all three characteristic curves within 0.007 D (Step 11).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -195,6 +197,26 @@ weighted by each layer's sensitivity from Kodak's datasheet (A).
   measures layer exposure relative to 3200 K light, so this gap does not move its
   colour balance.
 
+### Colour: from grains to dyes
+
+![VISION3 500T: three layers fitted jointly to Kodak's curves, and the midscale neutral spectrum](docs/images/step11_colour_tone.png)
+
+Each colour layer uses the same grain model as the black-and-white film. A developed
+grain forms a cloud of dye instead of silver: yellow in the blue-sensitive layer,
+magenta in the green, cyan in the red. The film's colour at any exposure is its spectral
+density: the orange base-and-mask (D-min) plus each dye's spectrum times its amount,
+using Kodak's measured dye curves.
+
+The R/G/B densities are not assumed. They are computed from that spectrum with ISO
+Status M, the densitometer response Kodak measures with, from the public ANSI copy of
+ISO 5-3. Each dye also absorbs outside its own band (magenta takes some blue, cyan some
+green), so all three layers are fitted together.
+- **Curves (A, B).** All three characteristic curves match within 0.007 density, from
+  base to the top of Kodak's graph. The target was 0.05.
+- **Spectrum (C).** At mid-scale the model's full spectrum matches Kodak's published
+  midscale neutral within 0.014 density RMS, close to the best any mix of these three
+  dyes can reach (0.010).
+
 ## Setup
 
 ```bash
@@ -221,6 +243,9 @@ Kodak's technical data sheets are not redistributed here; each digitized curve i
 
 - KODAK WRATTEN 2 No. 85-series filters: spectral transmittance sheet
   (read in [`data/filters/`](data/filters/README.md))
+- ISO Status M densitometry: ANSI/ISO 5-3-1995, Table 4, from the
+  [public copy](https://law.resource.org/pub/us/cfr/ibr/001/aimm.it2.18.1996.pdf)
+  (transcribed in [`data/densitometry/`](data/densitometry/README.md))
 
 The three datasheets are the March 2022 editions. Each `data/` README records the measurement
 conditions and what was hard to trace.

@@ -61,6 +61,7 @@ data/double_x_5222/   digitized curves as CSV + source notes (README.md)
 data/vision3_5219/    same for VISION3 500T 5219 (colour negative)
 data/vision_2383/     same for VISION 2383 (colour print)
 data/filters/         camera filters (WRATTEN 2 No. 85 series)
+data/densitometry/    ISO Status M spectral products (ISO 5-3)
 scripts/digitize_*.py datasheet digitizers (shared tools in digitize_common.py)
 filmsim/model.py      analytic exposure/density model
 filmsim/fit.py        fitting to datasheet curves
@@ -70,6 +71,9 @@ filmsim/render_mlx.py MLX Metal renderer
 filmsim/pipeline.py   RAW → exposure → develop → scan
 filmsim/upsample.py   RGB → spectra (Jakob & Hanika 2019)
 filmsim/layers.py     three-layer colour exposure (5219)
+filmsim/densitometry.py Status M densities from spectra
+filmsim/colour.py     colour tone model (layers → dyes → Status M)
+filmsim/fit_colour.py fitting it to the 5219 curves
 filmsim/measure.py    density, granularity, MTF measurement
 tests/                pytest
 notebooks/            calibration plots
@@ -406,3 +410,52 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     light. The 3200 K-equivalent units make the pipeline independent of the gap.
     Revisit it in Step 13.
   - **Speed:** a full 48 MP layer-exposure map takes about 10 s in NumPy.
+- **Colour tone model (Step 11, 2026-12-19):** `filmsim/colour.py`, `filmsim/fit_colour.py`,
+  `filmsim/densitometry.py`. `scripts/fit_tone_5219.py` writes
+  `data/vision3_5219/tone_fit.json` and `docs/images/step11_colour_tone.png`; a test
+  checks the JSON matches a refit (~16 s).
+  - **Model:** each layer (B, G, R) is the Step 2 Boolean model: two log-normal
+    populations, Poisson absorption, log-normal thresholds.
+    - A layer's `model.density` is read as its **dye amount** c_k: the density its dye
+      adds at the dye's peak. Kodak's single-dye curves are peak-normalized.
+    - Fog is a dye amount per layer, carried in `base_fog_density`.
+    - Spectral density: D(λ) = D-min(λ) + Σ c_k a_k(λ), with the datasheet's dye curves
+      and D-min (400–800 nm). Dyes add linearly (thin dye clouds, Beer–Lambert); Step 12
+      revisits this with the cloud density that granularity needs.
+    - R/G/B densities are **Status M of D(λ)**, never assumed.
+    - Exposure is in 3200 K-equivalent lux-s (Step 10), so a neutral has equal H_k.
+  - **Status M:** ISO 5-3 Table 4 (log10 spectral products, 10 nm, with extrapolation
+    slopes), from the public ANSI/NAPM IT2.18-1996 scan on law.resource.org.
+    `scripts/transcribe_status_m.py` reads the text layer by position; the result was
+    checked against the page image. The CSVs are in `data/densitometry/`.
+  - **Data correction (Step 9):** the 5219 midscale neutral and D-min curves are total
+    densities (D-min included); only the single dyes are net and peak-normalized. The
+    evidence:
+    - the neutral = 0.975 × D-min + 0.80 Y + 0.72 M + 0.75 C (0.013 D RMS);
+    - its Status M densities (B 1.575, G 1.337, R 0.851) sit on all three curves at
+      log E −1.61 ± 0.02.
+  - **Fixed priors:** radii 0.50 / 0.25 µm (placeholders; Step 12 sets the scale from
+    granularity), ln-sd 0.30, q 0.3, dye-cloud radius ratio 1.3, all the same for every
+    layer.
+  - **Fit:** all three layers jointly, 21 parameters: per layer, density, threshold
+    median and threshold spread for each population, plus fog. Fitted over the whole
+    graph, log E −3.95 to +0.98.
+    - Worst error B 0.0071, G 0.0054, R 0.0047 D (target 0.05).
+    - Converges in 19 evaluations, 16 s; three perturbed starts reach the same
+      parameters.
+  - **Checkpoint 2, midscale neutral:** the exposure is set by matching Status M green,
+    giving log E −1.63. The model spectrum matches Kodak's within 0.014 D RMS (worst
+    0.050) over 410–780 nm. The best any mix of these three dyes can do is 0.010.
+    Model dye amounts are 0.77 / 0.70 / 0.72; the direct decomposition gives
+    0.78 / 0.70 / 0.74.
+  - **D-min:** the model gives 0.839 / 0.579 / 0.186, against the curves'
+    0.841 / 0.584 / 0.189 (B/G/R).
+    - Kodak's D-min spectrum alone gives 0.830 / 0.553 / 0.163; fog dye makes up the
+      rest (G 0.015, R 0.014, B 0 at its bound).
+  - **Threshold spreads:** the slow population needs ln-sd 2.8–3.0 in every layer (a
+    factor of about 18 per sd); the fast one needs 1.0–1.25. Read these as effective
+    spreads standing in for the real film's three sublayers per colour. A third
+    population would narrow them, but the data don't require it.
+  - **Shoulder:** the curves are still rising at log E +1, which is about 9 stops over
+    metered grey at EI 500. The model's ceilings are 2.16 / 2.06 / 1.98 (dye amounts),
+    so practical exposures stay inside the data.

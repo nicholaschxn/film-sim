@@ -27,6 +27,10 @@ files with `filmsim.datasheet.load_csv()`.
 | `spectral_dye_density.csv` | Spectral Dye Density Curves (p.4) | Y/M/C dyes (peak 1.0), midscale neutral and D-min vs. nm, 400–800 nm |
 | `datasheet_values.csv` | Text and tables (pp.1–3) | EI by light source, reciprocity, process, base, exposure times, aperture, LAD |
 
+[`tone_fit.json`](tone_fit.json) holds the colour tone model fitted to the characteristic
+curves (Step 11, `scripts/fit_tone_5219.py`). It also records the midscale-neutral and
+D-min checks. Plot: [`docs/images/step11_colour_tone.png`](../../docs/images/step11_colour_tone.png).
+
 ## Conditions
 
 All data are for **Process ECN-2** (KODAK Publication H-24.07). The graphs were not all
