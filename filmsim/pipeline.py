@@ -1,0 +1,262 @@
+"""RAW → film exposure → development → scan.
+
+Exposure anchor (the Step 6 convention)
+---------------------------------------
+The photo is treated as a scene metered by an averaging reflected-light meter set to
+the stock's exposure index:
+
+* Meter reading = the arithmetic mean of photopic luminance Y over the whole frame.
+  An averaging meter integrates light over its field, so the mean is linear, not
+  geometric.
+* ISO 2720 / ISO 12232 camera exposure. A surface whose luminance equals the meter
+  reading receives focal-plane exposure
+
+      H_m = q · K / EI,   q = 0.65 (lens transmittance, vignetting, cos⁴),  K = 12.5,
+
+  which is 0.0325 lux-s at EI 250 (daylight EI from H-1-5222, p.1).
+* Every pixel's film exposure is then H = H_m · 2^ev · F / meter reading, where F is
+  the film-weighted luminance (``filmsim.spectral``) and ``ev`` is a user exposure
+  offset.
+
+The RAW's absolute scale and the camera's own exposure choice are not used. For iPhone
+ProRAW files, the camera's intent (data × 2^BaselineExposure with mid-grey at 0.18)
+came out 1–2.4 EV darker than this convention on the sample photos.
+
+Like a real averaging meter, this underexposes the subject in scenes dominated by
+bright sky or light sources, and overexposes dark scenes. ``ev`` corrects it, just as
+a photographer would.
+
+Film format: the image's long edge is ``film_long_edge_mm`` (36 mm, a 35 mm still
+frame), so pixel pitch = 36 mm / long-edge pixels.
+
+Scan (a simple scanner curve, not a model of a scanner or print)
+---------------------------------------------------------------
+1. Undo the negative's contrast: L = 0.18 · 10^((D − D_m) / γ). D_m is the analytic
+   density at H_m and γ is Kodak's printed gamma for the development time. Metered
+   mid-grey therefore maps back to 18%.
+2. Black point at the clear film: subtract L at the base + fog density.
+3. Shoulder: an extended-Reinhard curve that sends the film's maximum density (every
+   grain developed) exactly to white, with a pre-scale that keeps mid-grey at 18%.
+4. sRGB transfer function, quantized to 16 bits.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import datasheet, fit, model, render_ref, spectral
+from .rawfile import LinearImage
+
+Q_FOCAL_PLANE = 0.65  # ISO 2720 / ISO 12232 lens/vignetting factor
+K_METER = 12.5  # reflected-light meter calibration constant (ISO 2720), cd·s/m²
+TONE_FIT_JSON = datasheet.DATA_DIR / "double_x_5222" / "tone_fit.json"
+DEFAULT_TIME_MIN = 6.5
+FILM_LONG_EDGE_MM = 36.0
+MAX_LATTICE = 32  # the kernel keeps up to 32 x 32 points in registers; coarser pitch beyond
+SHOULDER_LOG_E = -0.4  # highest datasheet exposure (log10 lux-s); above it the tone model extrapolates
+
+
+def datasheet_value(name: str) -> float:
+    d = datasheet.load_csv(datasheet.DATA_DIR / "double_x_5222" / "datasheet_values.csv")
+    return float(d["value"][list(d["name"]).index(name)])
+
+
+def metered_exposure(ei: float) -> float:
+    """Focal-plane exposure (lux-s) of a surface at the meter reading, ISO 2720."""
+    return Q_FOCAL_PLANE * K_METER / ei
+
+
+def printed_gamma(time_min: float) -> float:
+    d = datasheet.load_csv(datasheet.DATA_DIR / "double_x_5222" / "characteristic_curves.csv")
+    t = np.asarray(d["dev_time_min"], float)
+    g = np.asarray(d["gamma_label"], float)[np.isclose(t, time_min)]
+    if g.size == 0:
+        raise KeyError(f"no datasheet curve at {time_min} min")
+    return float(g[0])
+
+
+# --------------------------------------------------------------------------- exposure
+
+
+@dataclass
+class ExposurePlan:
+    ei: float
+    ev: float
+    meter_reading: float  # mean photopic Y of the frame (relative units)
+    metered_lux_s: float  # H_m
+    film_rgb_weights: tuple[float, float, float]  # camera RGB → film-weighted luminance
+    lux_s_per_unit: float  # H = lux_s_per_unit * F
+
+    def exposure(self, rgb: np.ndarray) -> np.ndarray:
+        return (rgb @ np.asarray(self.film_rgb_weights, np.float32)) * np.float32(self.lux_s_per_unit)
+
+
+def plan_exposure(img: LinearImage, ei: float | None = None, ev: float = 0.0,
+                  meter_step: int = 4) -> ExposurePlan:
+    ei = datasheet_value("exposure_index_daylight") if ei is None else float(ei)
+    y_rgb = img.camera_to_xyz[1]
+    f_rgb = spectral.xyz_weights() @ img.camera_to_xyz
+    meter = float(np.mean(img.rgb(step=meter_step) @ y_rgb.astype(np.float32), dtype=np.float64))
+    if not meter > 0:
+        raise ValueError("frame is black: cannot meter")
+    hm = metered_exposure(ei)
+    return ExposurePlan(ei, float(ev), meter, hm, tuple(float(v) for v in f_rgb), hm * 2.0**ev / meter)
+
+
+def bin_pixels(a: np.ndarray, n: int) -> np.ndarray:
+    """Average n x n blocks (trailing rows/cols that do not fill a block are dropped)."""
+    if n == 1:
+        return a
+    h, w = a.shape[0] // n * n, a.shape[1] // n * n
+    a = a[:h, :w]
+    return a.reshape(h // n, n, w // n, n, *a.shape[2:]).mean(axis=(1, 3))
+
+
+# --------------------------------------------------------------------------- scan
+
+
+def _srgb(x: np.ndarray) -> np.ndarray:
+    x = np.clip(x, 0.0, 1.0)
+    return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055)
+
+
+@dataclass
+class ScanCurve:
+    d_metered: float  # analytic density at H_m
+    gamma: float
+    d_base: float  # base + fog for this development
+    d_max: float  # every-grain-developed density
+    prescale: float = field(init=False)
+
+    def __post_init__(self):
+        self._lb = self._lin(self.d_base)
+        self._w = self._lin(self.d_max) - self._lb
+        x_grey = 0.18 - self._lb
+        lo, hi = 1.0, 10.0  # solve shoulder(prescale * x_grey) = 0.18 by bisection
+        for _ in range(80):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if self._shoulder(mid * x_grey, mid) < 0.18 else (lo, mid)
+        self.prescale = 0.5 * (lo + hi)
+
+    def _lin(self, d):
+        return 0.18 * np.power(10.0, (np.asarray(d, float) - self.d_metered) / self.gamma)
+
+    def _shoulder(self, x, s):
+        w = s * self._w
+        return x * (1.0 + x / (w * w)) / (1.0 + x)
+
+    def linear(self, density: np.ndarray) -> np.ndarray:
+        """Positive linear light (0..1, mid-grey 0.18) from negative density."""
+        x = np.maximum(self._lin(density) - self._lb, 0.0) * self.prescale
+        return np.minimum(self._shoulder(x, self.prescale), 1.0)
+
+    def encode16(self, density: np.ndarray) -> np.ndarray:
+        return np.round(_srgb(self.linear(density)) * 65535.0).astype(np.uint16)
+
+
+def scan_curve(stock: model.Stock, time_min: float, metered_lux_s: float) -> ScanCurve:
+    dev = stock.development(time_min)
+    d_m = float(model.density(np.array([math.log10(metered_lux_s)]), stock, time_min)[0])
+    return ScanCurve(d_m, printed_gamma(time_min), dev.base_fog_density, model.max_density(stock, time_min))
+
+
+# --------------------------------------------------------------------------- develop
+
+
+@dataclass
+class DevelopReport:
+    source: str
+    output: str
+    shape: tuple[int, int]
+    crop: tuple[int, int, int, int] | None
+    pixel_um: float
+    lattice: int
+    time_min: float
+    seed: int
+    exposure: dict
+    scan: dict
+    frac_above_datasheet: float  # fraction of pixels exposed above log E -0.4
+    frac_clipped_raw: float  # fraction of pixels with a channel at the RAW white level
+    seconds: float
+
+    def as_json(self) -> str:
+        return json.dumps(asdict(self), indent=1)
+
+
+def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, ei: float | None = None,
+            ev: float = 0.0, seed: int = 0, binning: int = 1, crop: tuple[int, int, int, int] | None = None,
+            film_long_edge_mm: float = FILM_LONG_EDGE_MM, jpeg_path=None, stock: model.Stock | None = None,
+            strip_rows: int = 512, renderer=None, log=print) -> DevelopReport:
+    """Develop ``img`` and write a 16-bit greyscale TIFF (and optionally a JPEG).
+
+    crop: (x, y, width, height) in output pixels (after binning). Grains keep their
+    full-frame positions, so a crop is identical to the same region of a full render.
+    renderer: a ``render(H, stock, time_min, pixel_um, shape=, exposure_offset=, origin_px=,
+    seed=, lattice=)`` callable. The default is the MLX renderer.
+    """
+    import tifffile
+
+    t0 = time.perf_counter()
+    if renderer is None:
+        from .render_mlx import render as renderer
+    stock = fit.from_json(TONE_FIT_JSON) if stock is None else stock
+    plan = plan_exposure(img, ei, ev)
+    curve = scan_curve(stock, time_min, plan.metered_lux_s)
+
+    full_h, full_w = img.shape[0] // binning, img.shape[1] // binning
+    pixel_um = film_long_edge_mm * 1000.0 / max(full_h, full_w)
+    lattice = min(MAX_LATTICE, max(1, math.ceil(pixel_um / 0.2 - 1e-9)))
+    x0, y0, w, h = crop if crop else (0, 0, full_w, full_h)
+    if not (0 <= x0 and 0 <= y0 and x0 + w <= full_w and y0 + h <= full_h and w > 0 and h > 0):
+        raise ValueError(f"crop {crop} outside the {full_w} x {full_h} frame")
+    log(f"{img.metadata.get('source', '?')}: {full_w} x {full_h} px at {pixel_um:.2f} µm/px "
+        f"(film {film_long_edge_mm:g} mm long edge), lattice {lattice} x {lattice}; "
+        f"rendering {w} x {h} px")
+    log(f"  meter: mean Y {plan.meter_reading:.4g} → {plan.metered_lux_s:.4g} lux-s at EI {plan.ei:g}"
+        f"{f', {ev:+g} EV' if ev else ''}; scan: D at meter {curve.d_metered:.3f}, γ {curve.gamma}")
+
+    margin = render_ref.exposure_margin_px(stock, time_min, pixel_um, "lattice")
+    out = np.empty((h, w), np.uint16)
+    n_above = n_clip = 0
+    log_e_max = SHOULDER_LOG_E
+    for r0 in range(0, h, strip_rows):
+        r1 = min(h, r0 + strip_rows)
+        n_clip += int(np.count_nonzero(img.pixels[(y0 + r0) * binning:(y0 + r1) * binning,
+                                                  x0 * binning:(x0 + w) * binning].max(axis=-1) >= img.white))
+        # exposure for the strip plus a margin (clipped at the frame), so that crystals near
+        # the strip edge are exposed as in a full-frame render: strips and crops join exactly
+        ey0, ey1 = max(0, y0 + r0 - margin), min(full_h, y0 + r1 + margin)
+        ex0, ex1 = max(0, x0 - margin), min(full_w, x0 + w + margin)
+        raw = img.pixels[ey0 * binning:ey1 * binning, ex0 * binning:ex1 * binning]
+        H = plan.exposure(bin_pixels(raw.astype(np.float32) / np.float32(img.white), binning))
+        off = (y0 + r0 - ey0, x0 - ex0)
+        n_above += int(np.count_nonzero(H[off[0]:off[0] + r1 - r0, off[1]:off[1] + w] > 10.0**log_e_max))
+        res = renderer(H, stock, time_min, pixel_um, shape=(r1 - r0, w), exposure_offset=off,
+                       origin_px=(y0 + r0, x0), seed=seed, lattice=lattice)
+        out[r0:r1] = curve.encode16(res.density)
+        log(f"  rows {r1}/{h}  ({time.perf_counter() - t0:.0f} s)")
+
+    report = DevelopReport(
+        source=str(img.metadata.get("source", "")), output=str(out_path), shape=(h, w),
+        crop=tuple(crop) if crop else None, pixel_um=pixel_um, lattice=lattice, time_min=time_min, seed=seed,
+        exposure={k: v for k, v in asdict(plan).items()},
+        scan={"d_metered": curve.d_metered, "gamma": curve.gamma, "d_base": curve.d_base, "d_max": curve.d_max},
+        frac_above_datasheet=n_above / (h * w), frac_clipped_raw=n_clip / (h * w * binning * binning),
+        seconds=time.perf_counter() - t0)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tifffile.imwrite(out_path, out, photometric="minisblack", description=report.as_json(),
+                     resolution=(10000.0 / pixel_um, 10000.0 / pixel_um), resolutionunit="CENTIMETER")
+    if jpeg_path:
+        from PIL import Image
+
+        Image.fromarray(np.round(out / 257.0).astype(np.uint8)).save(jpeg_path, quality=95)
+    log(f"  wrote {out_path}{f' and {jpeg_path}' if jpeg_path else ''}; {report.frac_above_datasheet:.1%} of "
+        f"pixels above the datasheet range (log E > {SHOULDER_LOG_E}); {report.seconds:.0f} s")
+    return report

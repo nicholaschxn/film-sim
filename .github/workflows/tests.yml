@@ -12,6 +12,6 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install (CPU-only subset of requirements.txt)
-        run: pip install numpy==2.5.5 scipy==1.18.1 matplotlib==3.11.2 pytest==9.2.0
+        run: pip install numpy==2.5.5 scipy==1.18.1 matplotlib==3.11.2 tifffile==2026.12.12 pytest==9.2.0
       - name: Run tests
         run: pytest -q
