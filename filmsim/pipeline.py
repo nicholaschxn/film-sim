@@ -48,9 +48,13 @@ Scan (a simple scanner curve, not a model of a scanner or print)
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
+import os
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -66,6 +70,7 @@ MTF_FIT_JSON = datasheet.DATA_DIR / "double_x_5222" / "mtf_fit.json"
 DEFAULT_TIME_MIN = 6.5
 FILM_LONG_EDGE_MM = 36.0
 MAX_LATTICE = 32  # the kernel keeps up to 32 x 32 points in registers; coarser pitch beyond
+PIPELINE_THREADS = 4  # strips processed at once (the M1 has 4 performance cores)
 SHOULDER_LOG_E = -0.4  # highest datasheet exposure (log10 lux-s); above it the tone model extrapolates
 
 
@@ -246,12 +251,18 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
     margin = render_ref.exposure_margin_px(stock, time_min, pixel_um, "lattice")
     m_sp = sp.margin_px(pixel_um) if sp else 0
     out = np.empty((h, w), np.uint16)
-    n_above = n_clip = 0
     log_e_max = SHOULDER_LOG_E
-    for r0 in range(0, h, strip_rows):
+    # Each strip is independent. CPU work (exposure, spread filters; with a thread-safe
+    # renderer, also rendering and encoding) runs in a small thread pool; numpy and scipy
+    # release the GIL. A GPU renderer runs on this thread, in strip order, while the pool
+    # prepares the next strips. The result does not depend on the scheduling.
+    parallel = bool(getattr(renderer, "thread_safe", False))
+    workers = max(1, min(PIPELINE_THREADS, os.cpu_count() or 1)) if parallel else 2
+
+    def prepare(r0):
         r1 = min(h, r0 + strip_rows)
-        n_clip += int(np.count_nonzero(img.pixels[(y0 + r0) * binning:(y0 + r1) * binning,
-                                                  x0 * binning:(x0 + w) * binning].max(axis=-1) >= img.white))
+        n_clip = int(np.count_nonzero(img.pixels[(y0 + r0) * binning:(y0 + r1) * binning,
+                                                 x0 * binning:(x0 + w) * binning].max(axis=-1) >= img.white))
         # exposure for the strip plus a margin (clipped at the frame), so that crystals near
         # the strip edge are exposed as in a full-frame render: strips and crops join exactly
         # (the spread filters need a further m_sp pixels of input to be exact)
@@ -265,11 +276,30 @@ def develop(img: LinearImage, out_path, *, time_min: float = DEFAULT_TIME_MIN, e
             H = sp.apply(H, pixel_um)  # scattering and adjacency (Step 7)
         H = H[ey0 - sy0:ey1 - sy0, ex0 - sx0:ex1 - sx0]
         off = (y0 + r0 - ey0, x0 - ex0)
-        n_above += int(np.count_nonzero(H[off[0]:off[0] + r1 - r0, off[1]:off[1] + w] > 10.0**log_e_max))
-        res = renderer(H, stock, time_min, pixel_um, shape=(r1 - r0, w), exposure_offset=off,
-                       origin_px=(y0 + r0, x0), seed=seed, lattice=lattice)
-        out[r0:r1] = curve.encode16(res.density)
-        log(f"  rows {r1}/{h}  ({time.perf_counter() - t0:.0f} s)")
+        n_above = int(np.count_nonzero(H[off[0]:off[0] + r1 - r0, off[1]:off[1] + w] > 10.0**log_e_max))
+        job = {"r0": r0, "r1": r1, "H": H, "off": off, "n_clip": n_clip, "n_above": n_above}
+        return finish(job) if parallel else job
+
+    def finish(job):
+        res = renderer(job.pop("H"), stock, time_min, pixel_um, shape=(job["r1"] - job["r0"], w),
+                       exposure_offset=job["off"], origin_px=(y0 + job["r0"], x0), seed=seed, lattice=lattice)
+        out[job["r0"]:job["r1"]] = curve.encode16(res.density)
+        return job
+
+    n_above = n_clip = 0
+    starts = iter(range(0, h, strip_rows))
+    with ThreadPoolExecutor(workers) as pool:
+        pending = deque(pool.submit(prepare, r0) for r0 in itertools.islice(starts, workers))
+        while pending:
+            job = pending.popleft().result()
+            nxt = next(starts, None)
+            if nxt is not None:
+                pending.append(pool.submit(prepare, nxt))
+            if not parallel:
+                finish(job)
+            n_clip += job["n_clip"]
+            n_above += job["n_above"]
+            log(f"  rows {job['r1']}/{h}  ({time.perf_counter() - t0:.0f} s)")
 
     report = DevelopReport(
         source=str(img.metadata.get("source", "")), output=str(out_path), shape=(h, w),
