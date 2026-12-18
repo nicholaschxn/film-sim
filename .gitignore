@@ -1,0 +1,15 @@
+# Large / third-party inputs (not committed)
+raw/
+datasheets/
+
+# Virtual environment
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# macOS
+.DS_Store
