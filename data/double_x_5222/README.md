@@ -92,3 +92,67 @@ is most likely in how Kodak drew or labelled it, not a digitizing error.
   about 150 × 120 px, so use it for trends only.
 - **Granularity** follows Kodak's convention: rms granularity = 1000 × σ(D), measured
   with a 48 µm circular aperture at net diffuse density 1.0.
+
+## Tone model fit (Step 2)
+
+[`tone_fit.json`](tone_fit.json) holds the analytic grain model
+([`filmsim/model.py`](../../filmsim/model.py)) fitted jointly to all five
+characteristic curves by [`scripts/fit_tone_5222.py`](../../scripts/fit_tone_5222.py).
+Plot: [`docs/images/tone_fit_5222.png`](../../docs/images/tone_fit_5222.png).
+
+| Dev. time | Max \|error\| (D) | RMS (D) | Gamma: datasheet (digitized) | Gamma: model |
+|---|---|---|---|---|
+| 4 min | 0.011 | 0.006 | 0.513 | 0.501 |
+| 5 min | 0.015 | 0.007 | 0.574 | 0.560 |
+| 6½ min | 0.011 | 0.006 | 0.672 | 0.664 |
+| 9 min | 0.016 | 0.007 | 0.813 | 0.808 |
+| 12 min | 0.008 | 0.004 | 1.053 | 1.052 |
+
+The target was ≤ 0.05 D everywhere. Digitizing precision is about 0.007 D, so the
+residuals are near that floor.
+
+**Model:** two blended crystal populations, fast/large and slow/small. Each has
+log-normal crystal radii, Poisson photon absorption, and a log-normal per-grain photon
+threshold. Developed grains are opaque discs, and mean density follows the
+Boolean-model coverage formula. Shared across development times: crystal densities
+(0.45 and 8.3 per µm²) and threshold spreads (ln-sd 0.52 and 1.85). Per development
+time: the median threshold of each population, the developed-grain size, and base + fog.
+
+| Dev. time | Median threshold, fast / slow (photons) | Developed radius ÷ crystal radius | Base + fog |
+|---|---|---|---|
+| 4 min | 25.6 / 93.1 | 1.13 | 0.198 |
+| 5 min | 23.3 / 79.9 | 1.19 | 0.200 |
+| 6½ min | 20.1 / 75.2 | 1.30 (fixed) | 0.203 |
+| 9 min | 17.7 / 45.1 | 1.39 | 0.212 |
+| 12 min | 19.9 / 51.8 | 1.59 | 0.230 |
+
+**Held fixed:** mean density alone cannot determine these, so they are fixed priors
+until Step 7.
+- Crystal sizes (median radius 0.50 / 0.25 µm, ln-sd 0.30).
+- Quantum efficiency 0.3. Left free, it runs to its bound of 1 with no change in fit,
+  because only its ratio to the threshold matters.
+- Developed radius ratio 1.3 at 6½ min. Only crystal density × ratio² is identifiable.
+- Base + fog is one shared base density (fitted: 0.189) plus the inset's net fog at
+  each time. Left free per curve, base + fog *fell* with development time, which is
+  unphysical.
+
+**Alternatives tried:**
+
+| Model | Free params | Worst error (D) | Why not chosen |
+|---|---|---|---|
+| 1 population, per-time thresholds | 13 | 0.041 | Threshold spread ln-sd 3.9 (≈3 decades); base + fog 0.12, well below where the curves flatten |
+| 1 population, power law in time | 7 | 0.067 (9 min) | Fails target |
+| 2 populations, power law in time | 9 | 0.049 (9 min) | Only just passes; would allow arbitrary push/pull times |
+| **2 populations, per-time thresholds** | **19** | **0.016** | **Chosen** |
+
+**Findings:**
+- **The 9 min curve is out of family.** Any model where threshold and grain size
+  change smoothly with time misses it by about 0.05–0.07 D. With free per-time values,
+  its fitted thresholds fall *below* the 12 min ones. This matches Step 1, where its
+  digitized gamma (0.81) was below Kodak's label (0.84). It is most likely a drafting
+  inconsistency in the datasheet.
+- **The model only holds inside the datasheet's range.** At 6½ min, the
+  every-grain-developed ceiling is D ≈ 1.95, only 0.3 above the last datasheet point
+  (log E −0.4). So the model predicts a shoulder starting just past the data. The
+  datasheet says nothing about exposures above log E −0.4, about 3.5 stops above a
+  meter-indicated mid-grey at EI 250. This needs a decision before Step 6.

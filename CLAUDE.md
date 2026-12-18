@@ -106,3 +106,27 @@ develop.py            CLI entry point
   `datasheets/` and writes `data/double_x_5222/`. Load them with
   `filmsim.datasheet.load_csv()`. `scripts/check_overlay_5222.py` writes overlay checks
   to `out/` (gitignored, because they contain Kodak graphics).
+- **Tone model (Step 2, 2026-12-18):** `filmsim/model.py` is a Boolean model with
+  **two blended log-normal crystal populations** (fast/large and slow/small). Each has
+  Poisson photon absorption and a log-normal per-grain photon threshold. One
+  population passed the 0.05 target only with an implausible ~3-decade threshold
+  spread and too-low base + fog. Fitted parameters are in
+  `data/double_x_5222/tone_fit.json` (regenerate with `scripts/fit_tone_5222.py`; a
+  test checks the JSON matches a refit). Per-time thresholds and grain size are fitted
+  independently at each development time.
+- **Fixed priors to revisit in Step 7:**
+  - crystal radii 0.50 / 0.25 µm, ln-sd 0.30;
+  - quantum efficiency 0.3 (only its ratio to the threshold is identifiable);
+  - developed radius ratio 1.3 at 6½ min (only density × ratio² is identifiable).
+
+  The Step 3 renderer must draw grains from exactly these distributions, so that
+  Step 4 can compare against `model.density()`.
+- Base + fog = one fitted base density + net fog(t) from the datasheet's time-fog inset
+  (axis units × 0.01, an assumption noted in that CSV).
+- Exposure → photons: `filmsim.units` (5500 K blackbody for daylight sensitometry,
+  photons counted over 400–700 nm, about 1.09e4 photons/µm² per lux-s).
+- **Open (decide before Step 6):** the tone model is only constrained up to log E −0.4.
+  Above that it rolls off toward a ceiling of D ≈ 1.95 at 6½ min, which the datasheet
+  neither supports nor contradicts.
+- The datasheet's 9 min curve is out of family with the other four (see the data
+  README). Don't tune toward it at the expense of the others.
