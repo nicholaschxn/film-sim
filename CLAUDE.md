@@ -95,7 +95,8 @@ develop.py            CLI entry point
 
 ## Conventions to record here as they're decided
 
-- RAW → lux-seconds anchor convention (Step 6): _not yet decided_.
+- RAW → lux-seconds anchor convention (Step 6): **averaging meter at EI 250** (see the
+  Step 6 notes below).
 - Grain size distribution: log-normal (starting assumption).
 - **Characteristic curve fit (decided 2026-12-18): fit all five development times**
   (4, 5, 6½, 9, 12 min in D-96 at 21 °C) from H-1-5222, not only the recommended one.
@@ -125,9 +126,15 @@ develop.py            CLI entry point
   (axis units × 0.01, an assumption noted in that CSV).
 - Exposure → photons: `filmsim.units` (5500 K blackbody for daylight sensitometry,
   photons counted over 400–700 nm, about 1.09e4 photons/µm² per lux-s).
-- **Open (decide before Step 6):** the tone model is only constrained up to log E −0.4.
-  Above that it rolls off toward a ceiling of D ≈ 1.95 at 6½ min, which the datasheet
-  neither supports nor contradicts.
+- **Shoulder (decided 2026-12-18): keep the model's extrapolation, as an assumption.**
+  The tone model is only constrained up to log E −0.4. Above that it rolls off toward
+  the every-grain-developed ceiling (D ≈ 1.95 at 6½ min), which the datasheet neither
+  supports nor contradicts. The top of the data already bends slightly: the 6½ min slope
+  falls from 0.68 to 0.58 over the last 0.8 log E.
+  - With the Step 6 anchor, log E −0.4 is 3.5 stops above metered grey, so diffuse
+    whites stay inside the data.
+  - `develop.py` reports the fraction of pixels above log E −0.4.
+  - Don't widen the size spread or add populations to move the shoulder without data.
 - The datasheet's 9 min curve is out of family with the other four (see the data
   README). Don't tune toward it at the expense of the others.
 - **Reference renderer (Step 3, 2026-12-18):** `filmsim/grains.py` and
@@ -174,7 +181,8 @@ develop.py            CLI entry point
   `mx.fast.metal_kernel` with one thread per output pixel.
   - Each thread walks the cells that can reach its pixel and generates each crystal
     once. Cheap rejects come before the threshold and photon draw. Coverage is stored
-    as bits. Images are processed in row bands, which join exactly.
+    as bits. Images are processed in row bands, which join exactly. Each band is given
+    neighbouring exposure rows as a margin; see Step 6.
   - Same hashes and sample points as the reference. The match: 5 of 38,400 pixels
     differ, each by one sample point (float32 rounding at disc edges), including
     origins about 36 mm into the film.
@@ -195,3 +203,41 @@ develop.py            CLI entry point
   NumPy reference, but 8–19× short of the 10 s target. Most of the cost is crystal
   generation: about 7e9 crystals per full frame, regenerated about 3× because of pixel
   margins.
+- **Full pipeline (Step 6, 2026-12-18):** `develop.py` → `filmsim/rawfile.py`,
+  `filmsim/spectral.py`, `filmsim/pipeline.py`.
+  - **RAW:** `rawpy` pixels (linear DNG: `raw_image_visible`, already linearized;
+    otherwise demosaiced to camera colour, unity WB, linear). Colour from the DNG tags
+    (DNG 1.6 §6): XYZ→camera = AnalogBalance · ColorMatrix(T), interpolated at the
+    as-shot neutral's CCT. No chromatic adaptation: film sees the scene's real light.
+    The sample RAWs are iPhone ProRAW, which bakes the white balance into AnalogBalance
+    and has AsShotNeutral = 1. The non-DNG path is untested.
+  - **Spectral weighting:** the film sensitivity is fitted as a·X + b·Y + c·Z (CIE 1931
+    CMFs from Wyman et al. 2013), normalised so 5500 K gives F = Y; the datasheet lux-s
+    stay daylight lux-s. It uses the D 1.0 sensitivity curve, whose 3200 K / 5500 K
+    speed ratio of 0.81 matches EI 200 / 250. The D 0.3 curve gives 0.68.
+  - **Anchor:** an averaging reflected-light meter. Meter reading = arithmetic mean of
+    photopic Y over the frame. ISO 2720 gives H_m = q·K/EI = 0.65 · 12.5 / 250 =
+    0.0325 lux-s (log −1.49) at the meter reading. Each pixel gets
+    H = H_m · 2^ev · F / meter. The camera's own exposure (ProRAW data × 2^Baseline
+    Exposure, grey 0.18) was 1–2.4 EV darker on the samples and is not used.
+  - **Film format:** the image long edge = 36 mm. An iPhone 4:3 frame is 36 × 27 mm at
+    4.46 µm/px (8064 px). The lattice is capped at 32 × 32 (`--bin` previews get a
+    coarser pitch).
+  - **Scan curve** (`ScanCurve`):
+    - L = 0.18 · 10^((D − D_m)/γ), with γ = Kodak's printed gamma for that time;
+    - black point at base + fog;
+    - extended-Reinhard shoulder, so the film's maximum density maps to white, with a
+      pre-scale that keeps grey at 18%;
+    - sRGB, 16-bit greyscale TIFF (parameters in the TIFF description); optional
+      quality-95 JPEG.
+    Because the scan normalises by γ, push/pull mostly changes grain, toe and shoulder,
+    not overall contrast.
+  - **Exposure margins (a Step 5 fix):** crystals are exposed by bilinear interpolation
+    at their centres, clamped at the exposure array's edge. So crops, MLX bands and
+    pipeline strips only joined exactly for uniform exposure; the Step 5 band test only
+    used uniform exposure. Both renderers now take `exposure_offset` plus a margin of
+    `render_ref.exposure_margin_px(...)`. MLX bands and pipeline strips pass real
+    neighbours, and a crop equals the same region of the full frame.
+  - **Speed:** a 48.8 MP ProRAW frame at 4.46 µm/px (lattice 23) takes about 140 s,
+    peak memory 1.6 GB. `--bin 4` takes about 60 s, because those pixels are big and
+    capped at 32 × 32.

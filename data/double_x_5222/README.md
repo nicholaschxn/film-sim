@@ -155,4 +155,6 @@ until Step 7.
   every-grain-developed ceiling is D ≈ 1.95, only 0.3 above the last datasheet point
   (log E −0.4). So the model predicts a shoulder starting just past the data. The
   datasheet says nothing about exposures above log E −0.4, about 3.5 stops above a
-  meter-indicated mid-grey at EI 250. This needs a decision before Step 6.
+  meter-indicated mid-grey at EI 250. Decision (Step 6): the extrapolated shoulder is
+  kept as an explicit assumption, not tuned. `develop.py` reports how many pixels of a
+  photo fall above log E −0.4.

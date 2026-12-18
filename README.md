@@ -4,28 +4,32 @@ A physics-based film simulation that develops RAW photos the way real film would
 calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
-> **Status:** early prototype, at Step 5 of 8. Done so far:
+> **Status:** early prototype, at Step 6 of 8. Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
 > - a NumPy reference renderer draws the individual grains (Step 3);
 > - the renderer's step-wedge densities match the analytic model within Monte Carlo
 >   noise (Step 4);
-> - a Metal GPU renderer (MLX) reproduces the reference grain for grain (Step 5,
->   awaiting checkpoint review).
+> - a Metal GPU renderer (MLX) reproduces the reference grain for grain (Step 5);
+> - `develop.py` turns a RAW photo into a developed, scanned black-and-white image
+>   (Step 6, awaiting checkpoint review). Grain size is not yet calibrated against
+>   Kodak's granularity (Step 7).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
-## How it works (planned)
+## How it works
 
 1. **RAW → exposure.** Decode the RAW file to linear sensor data and convert it to
-   film exposure in lux-seconds.
+   film exposure in lux-seconds. The film's spectral sensitivity weights the colours,
+   and an averaging light meter set to the film's speed (EI 250) sets the exposure.
 2. **Exposure → latent image.** Silver-halide grains are scattered randomly with a
    size distribution; each absorbs a Poisson-distributed number of photons and
    becomes developable above a threshold.
 3. **Development.** Developed grains are rendered with a Monte Carlo coverage model,
-   giving density in real physical units (µm grains on a 36 × 24 mm frame).
-4. **Scan.** The negative is inverted and exported as a 16-bit TIFF.
+   giving density in real physical units (µm grains on a 36 mm-wide frame).
+4. **Scan.** The negative is inverted with a simple scanner curve and exported as a
+   16-bit TIFF (and optionally a JPEG).
 
 The model is fitted to Kodak's published characteristic curve, granularity, and MTF,
 so the tone and grain come from the film's data rather than hand-tuned looks.
@@ -80,6 +84,34 @@ reference and samples the same points.
   This converges far faster than random Monte Carlo points.
 - **Speed:** a 24 MP frame takes about 1.5–3 minutes on an M1, about 400× faster than
   the reference. Getting under 10 s is Step 8.
+
+### Real photos
+
+![Four RAW photos developed on simulated Double-X 5222](docs/images/step6_examples.jpg)
+
+Four iPhone ProRAW photos, developed for 6½ min at the datasheet's speed of EI 250,
+each exposure set by the simulated averaging meter:
+
+```bash
+python develop.py raw/photo.dng --jpeg
+```
+
+Each frame is 36 mm wide on the film, so 4.5–9 µm per pixel, and every pixel is built
+from individually rendered silver grains. A 48 MP frame takes about 2½ minutes on an M1.
+
+![100% crop showing the grain](docs/images/step6_grain_crop.jpg)
+
+A 100% crop. The grain is real, but its strength is not yet matched to Kodak's
+published granularity; that is Step 7. Exposures above the datasheet's highest point
+(3.5 stops over metered grey) use the model's extrapolated shoulder. `develop.py`
+reports how much of each photo that affects: 0–1% for these four.
+
+Options:
+- `--ev` exposure offset in stops;
+- `--time` development time (4, 5, 6½, 9 or 12 min);
+- `--bin 4` faster preview;
+- `--crop x,y,w,h` renders a region with exactly the grains of the full frame;
+- `--seed` picks a different piece of film.
 
 ## Setup
 
