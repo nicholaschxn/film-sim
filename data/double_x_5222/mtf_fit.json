@@ -1,0 +1,24 @@
+{
+  "scatter_sigma_um": [
+    2.332817788437437,
+    6.962062184194384
+  ],
+  "scatter_weight": [
+    0.3506547429466548,
+    0.6493452570533452
+  ],
+  "adjacency_gain": 0.23498682267121435,
+  "adjacency_sigma_um": 106.14076105419717,
+  "model": "filmsim.spread: MTF = sum_i w_i exp(-2 pi^2 s_i^2 f^2) * (1 + a (1 - exp(-2 pi^2 s_a^2 f^2)))",
+  "fitted_to": "double_x_5222/mtf.csv (H-1-5222, Modulation-Transfer Function Curves, p.2)",
+  "conditions": "tungsten exposure; D-96 at 21 C to recommended control gamma (6.5 min); diffuse visual",
+  "fit_range_cpmm": [
+    2.455,
+    99.976
+  ],
+  "fit_error": {
+    "max_rel_error": 0.048528282527904976,
+    "rms_rel_error": 0.017816175949855604
+  },
+  "generated_by": "scripts/mtf_5222.py"
+}

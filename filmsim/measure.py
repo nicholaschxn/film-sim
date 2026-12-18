@@ -79,3 +79,25 @@ def aperture_granularity(transmittance: np.ndarray, pixel_um: float, aperture_um
     sd = float(D.std())
     return Granularity(sd, sd / np.sqrt(2 * max(n, 1.0)), float(-np.log10(T.mean())), float(n))
 
+
+# --------------------------------------------------------------------------- MTF
+
+
+def sine_modulation(transmittance: np.ndarray, pixel_um: float, freq_cpmm: float,
+                    density_to_log_exposure) -> float:
+    """Effective-exposure modulation of a vertical sine-wave pattern (Kodak's MTF method).
+
+    Columns are averaged like a long scanning slit (mean transmittance, then density),
+    converted to effective exposure through the characteristic curve
+    (``density_to_log_exposure``: density incl. base + fog -> log10 lux-s), and fitted
+    with c0 + c1 sin + c2 cos at ``freq_cpmm``. Returns sqrt(c1² + c2²) / c0. The
+    pattern should span a whole number of periods.
+    """
+    T = np.asarray(transmittance, float)
+    d = -np.log10(T.mean(axis=0))
+    h_eff = 10.0 ** density_to_log_exposure(d)
+    x = (np.arange(T.shape[1]) + 0.5) * pixel_um * 1e-3  # mm
+    ph = 2 * np.pi * freq_cpmm * x
+    A = np.stack([np.ones_like(x), np.sin(ph), np.cos(ph)], axis=1)
+    c, *_ = np.linalg.lstsq(A, h_eff, rcond=None)
+    return float(np.hypot(c[1], c[2]) / c[0])
