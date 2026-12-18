@@ -96,25 +96,53 @@ def lattice_offsets(lattice: int):
     return oy.ravel(), ox.ravel()
 
 
+def exposure_array(exposure, shape, offset=(0, 0)):
+    """(H, output shape, offset) from a scalar or an array with an optional margin."""
+    H = np.asarray(exposure, float)
+    ey, ex = (int(v) for v in offset)
+    if H.ndim == 0:
+        if shape is None:
+            raise ValueError("shape is required for a scalar exposure")
+        return np.full((1, 1), float(H)), tuple(shape), (0, 0)
+    if shape is None:
+        shape = (H.shape[0] - 2 * ey, H.shape[1] - 2 * ex)
+    h, w = shape
+    if h <= 0 or w <= 0 or ey < 0 or ex < 0 or ey + h > H.shape[0] or ex + w > H.shape[1]:
+        raise ValueError(f"crop {shape} at offset {offset} does not fit in exposure array {H.shape}")
+    return H, (h, w), (ey, ex)
+
+
+def exposure_margin_px(stock: Stock, time_min: float, pixel_um: float, sampling: str = "lattice",
+                       filter_sigma_px: float = 0.5) -> int:
+    """Pixels of exposure needed around a crop so that every crystal that can touch it
+    is exposed by interpolation, not by edge clamping (see ``render``)."""
+    g = stock.development(time_min).developed_radius_ratio
+    reach = max(g * G.max_radius(p.radius_median, p.radius_sigma) for p in stock.populations) / pixel_um
+    if sampling == "gaussian":
+        reach += G.Z_CLIP * filter_sigma_px
+    return int(np.ceil(reach)) + 2
+
+
 def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tuple[int, int] | None = None,
            origin_px: tuple[int, int] = (0, 0), seed: int = 0, n_samples: int = 32,
            filter_sigma_px: float = 0.5, sampling: str = "gaussian", lattice: int = 16,
-           chunk: int = 131072) -> RenderResult:
+           chunk: int = 131072, exposure_offset: tuple[int, int] = (0, 0)) -> RenderResult:
     """Render a crop.
 
     exposure: 2-D array of exposure in lux-seconds at pixel centres, or a scalar
               (uniform patch) together with ``shape``.
+    exposure_offset: (row, col) index in ``exposure`` of the crop's first pixel. Each
+              crystal is exposed at its centre by bilinear interpolation, clamped at the
+              edge of ``exposure``. Crystals just outside the crop therefore need the
+              exposure there: give a margin of ``exposure_margin_px`` around the crop,
+              and crops of a non-uniform exposure join exactly. ``shape`` defaults to
+              the array minus the margin on both sides.
     sampling: "gaussian" (Newson Monte Carlo: ``n_samples`` hashed Gaussian offsets,
               std ``filter_sigma_px``) or "lattice" (a regular ``lattice`` x ``lattice``
               grid of points inside each pixel, i.e. a box-filter aperture the size
               of the pixel; ``n_samples`` and ``filter_sigma_px`` are ignored).
     """
-    H = np.asarray(exposure, float)
-    if H.ndim == 0:
-        if shape is None:
-            raise ValueError("shape is required for a scalar exposure")
-        H = np.full(shape, float(H))
-    h, w = H.shape
+    H, (h, w), (ey, ex) = exposure_array(exposure, shape, exposure_offset)
     dev = stock.development(time_min)
     if dev.developed_radius_ratio > CELL_FACTOR:
         raise ValueError(f"developed radius ratio {dev.developed_radius_ratio} exceeds CELL_FACTOR {CELL_FACTOR}")
@@ -136,7 +164,7 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
     count = np.zeros(py.shape, dtype=np.int32)
 
     def exposure_at(x_um, y_um):
-        return _bilinear(H, y_um / pixel_um - origin_px[0] - 0.5, x_um / pixel_um - origin_px[1] - 0.5)
+        return _bilinear(H, y_um / pixel_um - origin_px[0] - 0.5 + ey, x_um / pixel_um - origin_px[1] - 0.5 + ex)
 
     stats = {"crystals": [], "developed": []}
     for p, (pop, k_med) in enumerate(zip(stock.populations, dev.threshold_median, strict=True)):

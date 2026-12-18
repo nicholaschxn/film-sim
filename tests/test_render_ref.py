@@ -70,6 +70,24 @@ def test_adjacent_crops_tile_seamlessly(stock):
     assert np.array_equal(whole.transmittance, np.hstack([left.transmittance, right.transmittance]))
 
 
+def test_crops_of_nonuniform_exposure_join_with_margin(stock):
+    """Crystals near a crop edge are exposed by interpolation into the margin, so a crop of
+    an exposure map equals the same region of the whole render."""
+    pix, t = 0.7, 6.5
+    yy, xx = np.indices((30, 50))
+    H = 10 ** (-2.2 + 0.4 * np.sin(xx / 1.3) + 0.4 * np.cos(yy / 1.1))  # varies pixel to pixel
+    whole = R.render(H, stock, t, pix, seed=2, n_samples=8)
+    m = R.exposure_margin_px(stock, t, pix, "gaussian")
+    y0, x0, h, w = 9, 17, 12, 20
+    sub = H[y0 - m:y0 + h + m, x0 - m:x0 + w + m]
+    crop = R.render(sub, stock, t, pix, origin_px=(y0, x0), exposure_offset=(m, m), seed=2, n_samples=8)
+    assert crop.transmittance.shape == (h, w)
+    assert np.array_equal(crop.transmittance, whole.transmittance[y0:y0 + h, x0:x0 + w])
+    # without the margin, crystals at the crop edge see clamped exposure
+    bare = R.render(H[y0:y0 + h, x0:x0 + w], stock, t, pix, origin_px=(y0, x0), seed=2, n_samples=8)
+    assert not np.array_equal(bare.transmittance, whole.transmittance[y0:y0 + h, x0:x0 + w])
+
+
 def test_zero_exposure_gives_base_plus_fog(stock):
     r = R.render(0.0, stock, 6.5, 2.0, shape=(16, 16), n_samples=4)
     assert np.allclose(r.density, stock.development(6.5).base_fog_density)

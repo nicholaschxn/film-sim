@@ -36,6 +36,7 @@ import numpy as np
 
 from . import grains as G
 from .model import Stock
+from . import render_ref as R
 from .render_ref import CELL_FACTOR, FILTER_TAG, RenderResult
 
 try:  # MLX is Apple-silicon only; CI imports this module without it
@@ -129,7 +130,8 @@ inline float2 normal_pair(uint hprefix, uint sa, uint sb) {
                   metal::clamp(rad * metal::sin(ang), -ZCLIP, ZCLIP));
 }
 
-inline float bilinear(const device float* img, int h, int w, float fy, float fx) {
+template <typename P>  // P: device or constant float pointer (MLX puts small inputs in constant memory)
+inline float bilinear(P img, int h, int w, float fy, float fx) {
     fy = metal::clamp(fy, 0.0f, float(h - 1));
     fx = metal::clamp(fx, 0.0f, float(w - 1));
     int y0 = (h > 1) ? metal::min(int(metal::floor(fy)), h - 2) : 0;
@@ -149,6 +151,7 @@ _SOURCE = r"""
     if (idx >= uint(H * W)) return;
     const uint seed = uint(ip[2]);
     const int gx0 = ip[3], gy0 = ip[4];
+    const int EH = ip[5], EW = ip[6], EY = ip[7], EX = ip[8];   // exposure array dims, crop offset in it
     const int iy = int(idx) / W, ix = int(idx) % W;
     const int gx = gx0 + ix, gy = gy0 + iy;
 
@@ -182,7 +185,7 @@ _SOURCE = r"""
         const float density = f[0], r_med = f[1], r_sig = f[2], q = f[3], sig_k = f[4], k_med = f[5];
         const float cell_hi = f[6], cell_lo = f[7], mean_count = f[8], exp_neg_mean = f[9];
         const float base_x = f[10], base_y = f[11], r_max = f[12];
-        const int cxr = ip[5 + 2 * pop], cyr = ip[6 + 2 * pop];
+        const int cxr = ip[9 + 2 * pop], cyr = ip[10 + 2 * pop];
         const float rdev = g * r_max;
         const float cell = cell_hi + cell_lo;
         // cell range (relative to cxr/cyr) that can reach the footprint, plus one spare
@@ -208,7 +211,7 @@ _SOURCE = r"""
                     float R = g * r;
                     if (x + R < fx0 || x - R > fx1 || y + R < fy0 || y - R > fy1) continue;
                     float k = k_med * metal::exp(sig_k * normal_pair(hi_, 5u, 6u).x);
-                    float Hx = bilinear(expo, H, W, (pyo + y) / p - 0.5f, (pxo + x) / p - 0.5f);
+                    float Hx = bilinear(expo, EH, EW, (pyo + y) / p - 0.5f + float(EY), (pxo + x) / p - 0.5f + float(EX));
                     float lam = q * K * 3.14159265358979f * r * r * Hx;
                     float uph = u_from(hstep(hi_, 7u));
                     if (!(uph < poisson_tail_ge(metal::ceil(k), lam))) continue;
@@ -287,18 +290,19 @@ def _split32(v: float) -> tuple[float, float]:
 def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tuple[int, int] | None = None,
            origin_px: tuple[int, int] = (0, 0), seed: int = 0, n_samples: int = 32,
            filter_sigma_px: float = 0.5, sampling: str = "lattice", lattice: int | None = None,
-           lattice_um: float = DEFAULT_LATTICE_UM, band_rows: int = 256) -> RenderResult:
+           lattice_um: float = DEFAULT_LATTICE_UM, band_rows: int = 256,
+           exposure_offset: tuple[int, int] = (0, 0)) -> RenderResult:
     """GPU render; arguments as ``render_ref.render``. Default sampling is "lattice".
 
-    The image is processed in bands of ``band_rows`` rows. Each band is an independent
-    crop with its own origin, so bands join exactly, as adjacent crops do.
+    The image is processed in bands of ``band_rows`` rows. Each band is a crop with its
+    own origin, and it is given the neighbouring exposure rows as a margin, so bands
+    join exactly for any exposure map.
     """
-    H = np.asarray(exposure, float)
-    if H.ndim == 0:
-        if shape is None:
-            raise ValueError("shape is required for a scalar exposure")
-        H = np.full(shape, float(H))
-    h, w = H.shape
+    Hx, (h, w), (ey, ex) = R.exposure_array(exposure, shape, exposure_offset)
+    scalar = Hx.size == 1
+    # a one-element input would reach the kernel as a scalar, not a pointer; a constant
+    # 2 x 2 array interpolates to the same value everywhere
+    Hx = np.full((2, 2), Hx.flat[0], np.float32) if scalar else Hx.astype(np.float32)
     dev = stock.development(time_min)
     if dev.developed_radius_ratio > CELL_FACTOR:
         raise ValueError("developed radius ratio exceeds CELL_FACTOR")
@@ -314,6 +318,7 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
     else:
         raise ValueError(f"unknown sampling {sampling!r}")
     nw = (npts + 31) // 32
+    margin = R.exposure_margin_px(stock, time_min, pixel_um, sampling, filter_sigma_px)
 
     gp = np.array([pixel_um, dev.developed_radius_ratio, stock.photons_per_um2_per_lux_s, filter_sigma_px],
                   np.float32)
@@ -323,7 +328,10 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
         r1 = min(h, r0 + band_rows)
         oy, ox = origin_px[0] + r0, origin_px[1]
         X0, Y0 = ox * pixel_um, oy * pixel_um  # band origin in film µm (float64)
-        fp, ip = [], [r1 - r0, w, int(seed) & 0xFFFFFFFF, ox, oy]
+        e0, e1 = max(0, ey + r0 - margin), min(Hx.shape[0], ey + r1 + margin)  # band + margin rows
+        expo = Hx if scalar else Hx[e0:e1]
+        eoff = (0, 0) if scalar else (ey + r0 - e0, ex)
+        fp, ip = [], [r1 - r0, w, int(seed) & 0xFFFFFFFF, ox, oy, expo.shape[0], expo.shape[1], *eoff]
         if ip[2] >= 2**31:
             ip[2] -= 2**32  # store as int32 bit pattern
         for pop, k_med in zip(stock.populations, dev.threshold_median, strict=True):
@@ -336,7 +344,7 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
                    k_med, chi, clo, mean, math.exp(-mean), cxr * cell - X0, cyr * cell - Y0, r_max]
             ip += [cxr, cyr]
         out = kernel(
-            inputs=[mx.array(H[r0:r1].astype(np.float32)), mx.array(np.array(fp, np.float32)),
+            inputs=[mx.array(np.ascontiguousarray(expo)), mx.array(np.array(fp, np.float32)),
                     mx.array(gp), mx.array(np.array(ip, np.int32))],
             template=[("NPOP", len(stock.populations)), ("MODE", mode), ("NS", ns), ("NW", nw)],
             grid=((r1 - r0) * w, 1, 1),

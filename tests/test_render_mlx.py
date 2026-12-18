@@ -66,10 +66,24 @@ def test_matches_reference_pixel_by_pixel(stock, t, pix, origin, kw):
     assert np.mean(d > 0) <= 0.005
 
 
-def test_bands_join_exactly(stock):
-    a = M.render(0.03, stock, 6.5, 6.0, shape=(40, 24), seed=5, band_rows=256)
-    b = M.render(0.03, stock, 6.5, 6.0, shape=(40, 24), seed=5, band_rows=7)
+@pytest.mark.parametrize("pix,kw", [(6.0, {}), (0.7, dict(sampling="gaussian", n_samples=8))])
+def test_bands_join_exactly(stock, pix, kw):
+    yy, xx = np.indices((40, 24))
+    H = 10 ** (-2.2 + 0.4 * np.sin(xx / 1.3) + 0.4 * np.cos(yy / 1.1))  # varies pixel to pixel
+    a = M.render(H, stock, 6.5, pix, seed=5, band_rows=256, **kw)
+    b = M.render(H, stock, 6.5, pix, seed=5, band_rows=7, **kw)
     assert np.array_equal(a.grain_transmittance, b.grain_transmittance)
+
+
+def test_exposure_margin_matches_reference(stock):
+    pix, t = 0.7, 9.0
+    yy, xx = np.indices((30, 40))
+    H = 10 ** (-2.2 + 0.4 * np.sin(xx / 1.3) + 0.4 * np.cos(yy / 1.1))
+    kw = dict(sampling="gaussian", n_samples=16, seed=3, origin_px=(9, 11), exposure_offset=(4, 6),
+              shape=(20, 25))
+    a, b = R.render(H, stock, t, pix, **kw), M.render(H, stock, t, pix, band_rows=6, **kw)
+    d = np.abs(covered_counts(a, 16) - covered_counts(b, 16))
+    assert d.max() <= 1 and np.mean(d > 0) <= 0.005
 
 
 def test_deterministic(stock):
