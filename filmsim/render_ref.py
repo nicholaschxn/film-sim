@@ -16,7 +16,9 @@ Pipeline for one crop
    ``lam = q * K * pi r^2 * H(x, y)`` and H is bilinearly interpolated from the
    exposure map at the crystal centre. It develops iff ``N >= ceil(k)``, with threshold
    ``k = k_med(t) * exp(sigma_k * z)``. The model is identical to ``filmsim.model``.
-3. **Rendering** (Newson et al., "Realistic Film Grain Rendering", IPOL 2017). Each
+3. **Rendering.** Two ways to sample each output pixel:
+
+   *Gaussian* (default; Newson et al., "Realistic Film Grain Rendering", IPOL 2017). Each
    output pixel is the average transmittance at ``n_samples`` points scattered around
    the pixel centre with Gaussian offsets (std ``filter_sigma_px`` pixels). That is a
    Monte Carlo estimate of the transmittance convolved with a Gaussian sampling
@@ -24,6 +26,11 @@ Pipeline for one crop
    ``1 - opacity``, so for opaque grains T = 0 when any disc covers the point. The
    offsets are hashed from the global pixel index and sample number, so they are
    deterministic and independent between pixels.
+
+   *Lattice.* T is averaged over a regular L x L grid of points inside the pixel
+   (a box aperture the size of the pixel). For pixels much larger than grains this
+   converges far faster than random points, because it is measuring the area of
+   disc-shaped regions. This is the estimator the MLX renderer uses at large pixels.
 4. **Output.** Transmittance including base + fog, ``T = T_grains * 10**(-D_min)``,
    and density ``D = -log10 T``. With opaque grains a pixel can have every sample
    point covered (T = 0). The Monte Carlo estimate then only says T < 1/n_samples, so
@@ -82,13 +89,25 @@ def sample_offsets(seed: int, gy: np.ndarray, gx: np.ndarray, n_samples: int, si
     return sigma_px * dy, sigma_px * dx
 
 
+def lattice_offsets(lattice: int):
+    """Regular sub-pixel sample offsets (pixels, from the pixel's top-left corner)."""
+    c = (np.arange(lattice) + 0.5) / lattice
+    oy, ox = np.meshgrid(c, c, indexing="ij")
+    return oy.ravel(), ox.ravel()
+
+
 def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tuple[int, int] | None = None,
            origin_px: tuple[int, int] = (0, 0), seed: int = 0, n_samples: int = 32,
-           filter_sigma_px: float = 0.5, chunk: int = 131072) -> RenderResult:
+           filter_sigma_px: float = 0.5, sampling: str = "gaussian", lattice: int = 16,
+           chunk: int = 131072) -> RenderResult:
     """Render a crop.
 
     exposure: 2-D array of exposure in lux-seconds at pixel centres, or a scalar
               (uniform patch) together with ``shape``.
+    sampling: "gaussian" (Newson Monte Carlo: ``n_samples`` hashed Gaussian offsets,
+              std ``filter_sigma_px``) or "lattice" (a regular ``lattice`` x ``lattice``
+              grid of points inside each pixel, i.e. a box-filter aperture the size
+              of the pixel; ``n_samples`` and ``filter_sigma_px`` are ignored).
     """
     H = np.asarray(exposure, float)
     if H.ndim == 0:
@@ -101,11 +120,19 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
         raise ValueError(f"developed radius ratio {dev.developed_radius_ratio} exceeds CELL_FACTOR {CELL_FACTOR}")
     K = stock.photons_per_um2_per_lux_s
 
-    # --- Monte Carlo sample points in film µm, shape (h, w, S)
+    # --- sample points in film µm, shape (h, w, S)
     gy, gx = np.meshgrid(origin_px[0] + np.arange(h), origin_px[1] + np.arange(w), indexing="ij")
-    oy, ox = sample_offsets(seed, gy, gx, n_samples, filter_sigma_px)
-    py = ((gy[..., None] + 0.5 + oy) * pixel_um).ravel()
-    px = ((gx[..., None] + 0.5 + ox) * pixel_um).ravel()
+    if sampling == "gaussian":
+        oy, ox = sample_offsets(seed, gy, gx, n_samples, filter_sigma_px)
+        py = ((gy[..., None] + 0.5 + oy) * pixel_um).ravel()
+        px = ((gx[..., None] + 0.5 + ox) * pixel_um).ravel()
+    elif sampling == "lattice":
+        ly, lx = lattice_offsets(lattice)
+        n_samples = lattice * lattice
+        py = ((gy[..., None] + ly) * pixel_um).ravel()
+        px = ((gx[..., None] + lx) * pixel_um).ravel()
+    else:
+        raise ValueError(f"unknown sampling {sampling!r}")
     count = np.zeros(py.shape, dtype=np.int32)
 
     def exposure_at(x_um, y_um):

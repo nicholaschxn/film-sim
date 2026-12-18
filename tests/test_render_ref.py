@@ -109,3 +109,27 @@ def test_exposure_map_is_followed(stock):
     H[:, 32:] = 10**-1.0
     r = R.render(H, stock, 6.5, 2.0, n_samples=8, seed=1)
     assert r.density[:, 40:].mean() > r.density[:, :24].mean() + 0.5
+
+
+# ------------------------------------------------------------------ lattice sampling (Step 5)
+
+
+def test_lattice_offsets_are_a_regular_grid():
+    oy, ox = R.lattice_offsets(4)
+    assert np.allclose(np.unique(ox), [0.125, 0.375, 0.625, 0.875])
+    assert oy.size == 16
+
+
+def test_lattice_mode_mean_density_near_model(stock):
+    for log_h in (-2.3, -1.0):
+        r = R.render(10**log_h, stock, 6.5, 6.0, shape=(32, 32), seed=1, sampling="lattice", lattice=12)
+        d_model = float(model.density(np.array([log_h]), stock, 6.5)[0])
+        assert -np.log10(r.transmittance.mean()) == pytest.approx(d_model, abs=0.02)
+
+
+def test_lattice_crops_tile_seamlessly(stock):
+    kw = dict(seed=2, sampling="lattice", lattice=6)
+    whole = R.render(0.03, stock, 6.5, 3.0, shape=(20, 30), **kw)
+    top = R.render(0.03, stock, 6.5, 3.0, shape=(8, 30), origin_px=(0, 0), **kw)
+    bottom = R.render(0.03, stock, 6.5, 3.0, shape=(12, 30), origin_px=(8, 0), **kw)
+    assert np.array_equal(whole.transmittance, np.vstack([top.transmittance, bottom.transmittance]))
