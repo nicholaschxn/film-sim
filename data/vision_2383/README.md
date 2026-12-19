@@ -105,3 +105,29 @@ negative. Dye peaks are at 446 nm (yellow, 0.81), 542 nm (magenta, 0.88) and 658
   The printed x labels don't line up with the axis ticks, so the calibration uses the
   ticks. The resulting dye peaks (446 / 542 / 658 nm) are plausible for print dyes.
 - **Units:** spectral sensitivity is in erg/cm², not lux-s.
+
+## How Step 14 uses the data (`filmsim/print_2383.py`)
+
+- **The visual neutral is a total density.** Kodak's visual neutral reads exactly 1.000
+  visual density under xenon, which validates the trace. But it isn't the sum of the
+  three dye curves: the difference is about 0.07 D across the spectrum (0.11 in the
+  blue), RMS 0.076. Its Status A is 0.097 / 0.076 / 0.069 (B/G/R), close to the
+  curves' D-min of 0.11 / 0.05 / 0.05. So the difference is D-min. The model uses
+  D-min(λ) = visual neutral − Σ dyes, smoothed over 15 nm. A least-squares check gives
+  neutral ≈ 1.08 Y + 1.04 M + 1.04 C + 0.033 (RMS 0.009), so the dyes are close to
+  their stated normalization.
+- **Xenon CCT barely matters.** The visual neutral stays neutral (Δuv < 0.001) under any
+  blackbody from 3200 to 8000 K, so the data hardly constrain the xenon spectrum. The
+  model uses a 6500 K prior.
+- **Tone model, no fit.** At each log E the three Status A densities are inverted
+  exactly (to 1e-15) into the three dye amounts. Below each curve's first point the
+  curve is held flat.
+- **Toe neutrality (finding, not tuned).** A print grey scale from the model drifts warm
+  in the print toe: C* about 5–6 against D-min at print densities 0.3–0.6, b* about +4.
+  This happens even when the negative's printing densities are exactly parallel, so it
+  comes from these curves. It amounts to about 0.03 D more blue density in the toe,
+  about two pixels on this graph, where the G and R toes also overlap (see above).
+- **Printing.** The model uses 2383's spectral sensitivity at D 1.0 times a 3200 K lamp
+  prior, over 400–720 nm (where the negative's dye data and these curves overlap). The
+  unlabelled short-wave tails are not used.
+
