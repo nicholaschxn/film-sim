@@ -120,11 +120,29 @@ def test_json_records_its_source():
 
 def test_parameter_vector_reproduces_the_stored_stock(stock):
     """Guards against the code and stock_fit.json drifting apart. (A full refit,
-    ``scripts/fit_stock_5219.py``, takes about 8 minutes.)"""
+    ``scripts/fit_stock_5219.py``, takes about an hour.) Compared to 1e-12 relative,
+    because exp() may differ in the last bit between platforms."""
+    import dataclasses
+
     doc = json.loads(FIT_JSON.read_text())
     cfg = fit_colour.ColourFitConfig()
     assert list(doc["parameter_vector"]) == fit_colour.parameter_names(cfg)
-    assert fit_colour.unpack(np.array(list(doc["parameter_vector"].values())), cfg) == stock
+    rebuilt = fit_colour.unpack(np.array(list(doc["parameter_vector"].values())), cfg)
+
+    def leaves(x):
+        if dataclasses.is_dataclass(x):
+            return [v for f in dataclasses.fields(x) if f.compare for v in leaves(getattr(x, f.name))]
+        if isinstance(x, (tuple, list)):
+            return [v for e in x for v in leaves(e)]
+        return [x]
+
+    a, b = leaves(rebuilt), leaves(stock)
+    assert len(a) == len(b)
+    for u, v in zip(a, b):
+        if isinstance(u, float) or isinstance(v, float):
+            assert u == pytest.approx(v, rel=1e-12, abs=1e-300)
+        else:
+            assert u == v
 
 
 def test_granularity_within_target(stock):
