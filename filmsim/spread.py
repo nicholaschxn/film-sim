@@ -73,11 +73,20 @@ class Spread:
     def apply(self, H: np.ndarray, pixel_um: float, mode: str = "reflect") -> np.ndarray:
         """Filtered exposure (lux-s). ``mode`` is the edge handling: "reflect" at the frame
         edges of a photo, "wrap" for periodic test patterns."""
+        return self.adjacency(self.scatter(H, pixel_um, mode), pixel_um, mode)
+
+    def scatter(self, H: np.ndarray, pixel_um: float, mode: str = "reflect") -> np.ndarray:
+        """Step 1 alone: light scattering, in linear exposure."""
         from scipy.ndimage import gaussian_filter
 
         H = np.asarray(H, np.float64)
-        h1 = sum(w * gaussian_filter(H, s / pixel_um, mode=mode, truncate=TRUNCATE)
-                 for s, w in zip(self.scatter_sigma_um, self.scatter_weight, strict=True))
+        return sum(w * gaussian_filter(H, s / pixel_um, mode=mode, truncate=TRUNCATE)
+                   for s, w in zip(self.scatter_sigma_um, self.scatter_weight, strict=True))
+
+    def adjacency(self, h1: np.ndarray, pixel_um: float, mode: str = "reflect") -> np.ndarray:
+        """Step 2 alone: development adjacency, in log exposure."""
+        from scipy.ndimage import gaussian_filter
+
         lh = np.log(np.maximum(h1, H_FLOOR))
         blur = gaussian_filter(lh, self.adjacency_sigma_um / pixel_um, mode=mode, truncate=TRUNCATE)
         return np.exp(lh + self.adjacency_gain * (lh - blur))
