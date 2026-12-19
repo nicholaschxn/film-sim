@@ -70,7 +70,7 @@ class Interlayer:
         le = np.log10(np.maximum(H, H_FLOOR))
         tables = dye_tables(stock)
         own = [np.interp(le[..., j], _GRID, tables[j]) for j in range(3)]
-        out = le.copy()
+        shift = np.zeros_like(le)
         for k in range(3):
             for j in range(3):
                 if j == k or M[k, j] == 0:
@@ -78,8 +78,8 @@ class Interlayer:
                 excess = own[j] - np.interp(le[..., k], _GRID, tables[j])
                 if self.sigma_um > 0:
                     excess = gaussian_filter(excess, self.sigma_um / pixel_um, mode=mode, truncate=4.0)
-                out[..., k] -= M[k, j] * excess
-        return 10.0**out
+                shift[..., k] += M[k, j] * excess
+        return H * 10.0**-shift  # a zero shift returns H exactly
 
 
 def dye_tables(stock: colour.ColourStock) -> list[np.ndarray]:
