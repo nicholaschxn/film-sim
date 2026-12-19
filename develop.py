@@ -7,7 +7,8 @@ printed on VISION 2383.
     python develop.py raw/photo.dng --jpeg --bin 4     # every crystal, at a quarter resolution
     python develop.py raw/photo.dng --crop 3000,2000,1024,1024 --ev +0.7
 
-    python develop.py raw/photo.dng --stock 5219 --preview --jpeg      # colour print, no grain, binned 4 x 4
+    python develop.py raw/photo.dng --stock 5219 --preview --jpeg      # colour print, statistical grain, binned 4 x 4
+    python develop.py raw/photo.dng --stock 5219 --preview --bin 1     # the same at full resolution (~1 min)
     python develop.py raw/photo.dng --stock 5219 --bin 2 --jpeg        # every crystal (slow: ~30 min full size)
     python develop.py raw/photo.dng --stock 5219 --print-points 0,-2,1 # printer-light trims B,G,R (+ = darker)
     python develop.py raw/photo.dng --stock 5219 --interlayer kodak --no-remjet --scan
@@ -58,8 +59,8 @@ def main(argv=None):
     ap.add_argument("--bin", type=int, default=None,
                     help="average N x N RAW pixels first (same film size; default 1, or 4 with --preview)")
     ap.add_argument("--preview", action="store_true",
-                    help="5222: statistical grain (same mean and covariance as the full render) instead of every "
-                         "crystal; 5219: no grain (statistical colour grain is Step 15)")
+                    help="statistical grain (each layer's exact mean and pixel covariance) instead of every "
+                         "crystal; binned 4 x 4 unless --bin is given")
     ap.add_argument("--crop", type=_crop, help="x,y,width,height in output pixels; grains match the full frame")
     ap.add_argument("--no-spread", action="store_true",
                     help="skip emulsion scattering/adjacency (the MTF), for comparison")
@@ -111,10 +112,11 @@ def _develop_5219(args):
     from filmsim import pipeline_colour, rawfile
 
     binning = args.bin if args.bin is not None else (4 if args.preview else 1)
-    grain = not (args.no_grain or args.preview)
+    grain = "none" if args.no_grain else "preview" if args.preview else "full"
     if args.grade is not None:
         args.scan = True
-    tag = "_5219" + ("_graded" if args.grade is not None else "_scan" if args.scan else "") + ("" if grain else "_nograin")
+    tag = ("_5219" + ("_graded" if args.grade is not None else "_scan" if args.scan else "")
+           + {"full": "", "preview": "_preview", "none": "_nograin"}[grain])
     out = args.output or Path("out") / f"{args.raw.stem}{tag}.tif"
     jpeg = None
     if args.jpeg:

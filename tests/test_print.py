@@ -240,3 +240,26 @@ def test_print_image_viewing_matches_direct():
     direct = p23.SCREEN.apply(p23.print_xyz(printer.print_dye_amounts(neg)), white) @ m.T
     lut = p23.print_image(neg[:, None, :], printer, viewing=p23.SCREEN)[:, 0, :]
     np.testing.assert_allclose(lut, direct, rtol=5e-3)
+
+
+def test_pipeline_preview_grain_crops_and_strips_match(scene, tmp_path):
+    """Step 15: statistical grain is hashed per film pixel, so strips and crops join
+    (to the halation FFT's ±1 code value) and the seed changes the grain."""
+    import tifffile
+
+    kw = dict(grain="preview", film_long_edge_mm=1.5, log=lambda *a: None)
+    rep = pc.develop(scene, tmp_path / "full.tif", strip_rows=32, **kw)
+    assert rep.grain == "preview" and set(rep.stage_seconds) >= {"exposure", "develop", "output"}
+    full = tifffile.imread(tmp_path / "full.tif").astype(int)
+    pc.develop(scene, tmp_path / "strips.tif", strip_rows=7, **kw)
+    np.testing.assert_array_equal(tifffile.imread(tmp_path / "strips.tif"), full)
+    pc.develop(scene, tmp_path / "crop.tif", crop=(30, 20, 64, 50), strip_rows=16, **kw)
+    assert np.abs(full[20:70, 30:94] - tifffile.imread(tmp_path / "crop.tif").astype(int)).max() <= 1
+    pc.develop(scene, tmp_path / "seed.tif", strip_rows=32, seed=1, **kw)
+    other = tifffile.imread(tmp_path / "seed.tif").astype(int)
+    nograin = dict(kw, grain="none")
+    pc.develop(scene, tmp_path / "mean.tif", strip_rows=32, **nograin)
+    mean = tifffile.imread(tmp_path / "mean.tif").astype(int)
+    assert not np.array_equal(other, full)
+    assert abs((full - mean).mean()) < 0.01 * 65535  # grain leaves the average alone
+    assert (full - mean).std() > 0.002 * 65535

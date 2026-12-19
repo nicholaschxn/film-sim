@@ -43,7 +43,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -210,7 +212,7 @@ class ColourReport:
     shape: tuple[int, int]
     crop: tuple[int, int, int, int] | None
     pixel_um: float
-    grain: bool
+    grain: str  # "full" (every crystal, MLX), "preview" (statistical) or "none" (mean dyes)
     lattice: int | None
     output_mode: str
     seed: int
@@ -221,6 +223,9 @@ class ColourReport:
     grade: dict | None
     frac_above_datasheet: float  # pixels with a layer's effective exposure above log E +0.98
     seconds: float
+    # wall seconds: exposure maps, setup (halation, timing), strips_wall, write; and effects,
+    # develop and output (print/scan) summed over strips, which may run in parallel
+    stage_seconds: dict
 
     def as_json(self) -> str:
         return json.dumps(asdict(self), indent=1, default=str)
@@ -231,7 +236,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
             film_long_edge_mm: float = pipeline.FILM_LONG_EDGE_MM, output: str = "print",
             print_points=(0.0, 0.0, 0.0), timing: str = "scene", viewing: p23.Viewing | None = None,
             grade: float | None = None,
-            grain: bool = True, filter_name: str | None = None,
+            grain: bool | str = True, filter_name: str | None = None,
             jpeg_path=None, strip_rows: int = 256, log=print) -> ColourReport:
     """Develop ``img`` on 5219, print it on 2383 (or scan it) and write a 16-bit RGB TIFF.
 
@@ -239,15 +244,29 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
     carried to a dim room, no flare; ``THEATRE`` is the bare print).
     grade: with ``output="scan"``, an automatic lab-scanner grade of this S-curve strength
     (0..1; see ``Grade``), or None for the plain scan.
+    grain: "full" (or True) renders every crystal on MLX; "preview" draws statistical grain
+    with each layer's exact box-pixel covariance (``preview``, seconds per frame); "none"
+    (or False) uses the mean dye amounts.
     """
     import tifffile
 
     t0 = time.perf_counter()
     if output not in ("print", "scan"):
         raise ValueError(f"output must be 'print' or 'scan', not {output!r}")
+    grain = {True: "full", False: "none"}.get(grain, grain)
+    if grain not in ("full", "preview", "none"):
+        raise ValueError(f"grain must be 'full', 'preview' or 'none', not {grain!r}")
     process = dc.load_5219() if process is None else process
     stock = process.stock
     viewing = p23.SCREEN if viewing is None else viewing
+    stages = dict.fromkeys(("exposure", "setup", "effects", "develop", "output", "strips_wall", "write"), 0.0)
+    tick = time.perf_counter()
+
+    def lap(stage):
+        nonlocal tick
+        now = time.perf_counter()
+        stages[stage] += now - tick
+        tick = now
 
     H, info = layers.layer_exposure_maps(img, ei=ei, ev=ev, filter_name=filter_name, binning=binning)
     full_h, full_w = H.shape[:2]
@@ -255,18 +274,20 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
     x0, y0, w, h = crop if crop else (0, 0, full_w, full_h)
     if not (0 <= x0 and 0 <= y0 and x0 + w <= full_w and y0 + h <= full_h and w > 0 and h > 0):
         raise ValueError(f"crop {crop} outside the {full_w} x {full_h} frame")
+    lap("exposure")
     lattice = None
-    if grain:
+    if grain == "full":
         lattice = min(MAX_LATTICE, max(1, math.ceil(pixel_um / render_colour.resolving_lattice_um(stock) - 1e-9)))
     log(f"{img.metadata.get('source', '?')}: {full_w} x {full_h} px at {pixel_um:.2f} µm/px; "
         f"illuminant {info['cct_k']:.0f} K; meter {info['metered_lux_s']:.4g} lux-s at EI {ei:g}"
         f"{f', {ev:+g} EV' if ev else ''}; rendering {w} x {h} px, "
-        + (f"grain (lattice {lattice} x {lattice})" if grain else "mean dyes (no grain)"))
+        + {"full": f"grain (lattice {lattice} x {lattice})", "preview": "statistical preview grain",
+           "none": "mean dyes (no grain)"}[grain])
 
     halo = CoarseHalation(H, process.halation, pixel_um)
     m_fx = max(s.margin_px(pixel_um) for s in process.spreads) + process.interlayer.margin_px(pixel_um)
     m_gr = max(render_ref.exposure_margin_px(layer, stock.time_min, pixel_um, "lattice")
-               for layer in stock.layers) if grain else 0
+               for layer in stock.layers) if grain == "full" else 0
     if timing not in ("scene", "3200k"):
         raise ValueError(f"timing must be 'scene' or '3200k', not {timing!r}")
     printer = curves = None
@@ -289,11 +310,22 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
             raise ValueError("grade applies to the scan output")
         graded = auto_grade(H, process, curves, grade)
         log(f"  grade: levels {graded.black:.3f}–{graded.white:.3f} (sRGB), S-curve {graded.strength:g}")
+    # build the lookup tables once here, not in every strip thread at once
+    if printer:
+        p23._neg_lut()
+        p23._print_lut()
+    else:
+        _status_m_lut()
+    lap("setup")
 
     out = np.empty((h, w, 3), np.uint16)
-    n_above = 0
-    for r0 in range(0, h, strip_rows):
+
+    def strip(r0):
+        """Develop and print rows r0 … r1 of the crop; returns (r0, r1, pixels above the
+        data, per-stage seconds). Pure given r0, so strips may run in any order."""
         r1 = min(h, r0 + strip_rows)
+        st = dict.fromkeys(("effects", "develop", "output"), 0.0)
+        tt = time.perf_counter()
         # exposure for the strip, the crystals' reach around it, and the effects' margin
         gy0, gy1 = max(0, y0 + r0 - m_gr), min(full_h, y0 + r1 + m_gr)
         gx0, gx1 = max(0, x0 - m_gr), min(full_w, x0 + w + m_gr)
@@ -304,18 +336,40 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
         eff = eff[gy0 - sy0:gy1 - sy0, gx0 - sx0:gx1 - sx0]
         off = (y0 + r0 - gy0, x0 - gx0)
         core = eff[off[0]:off[0] + r1 - r0, off[1]:off[1] + w]
-        n_above += int(np.count_nonzero(core.max(axis=-1) > 10.0**DATA_MAX_LOG_E))
-        if grain:
+        above = int(np.count_nonzero(core.max(axis=-1) > 10.0**DATA_MAX_LOG_E))
+        st["effects"] += time.perf_counter() - tt
+        tt = time.perf_counter()
+        if grain == "full":
             dyes = render_colour.render(eff, stock, pixel_um, shape=(r1 - r0, w), exposure_offset=off,
                                         origin_px=(y0 + r0, x0), seed=seed, lattice=lattice).dye_amounts
+        elif grain == "preview":
+            dyes = render_colour.render(core, stock, pixel_um, origin_px=(y0 + r0, x0), seed=seed,
+                                        backend="preview", lattice=None).dye_amounts
         else:
             dyes = process.mean_dye_amounts(core)
+        st["develop"] += time.perf_counter() - tt
+        tt = time.perf_counter()
         lin = p23.print_image(dyes, printer, viewing=viewing) if printer else scan_image(dyes, curves)
         enc = p23.srgb_encode(lin)
         if graded:
             enc = graded.apply(enc)
         out[r0:r1] = np.round(enc * 65535.0).astype(np.uint16)
-        log(f"  rows {r1}/{h}  ({time.perf_counter() - t0:.0f} s)")
+        st["output"] += time.perf_counter() - tt
+        return r0, r1, above, st
+
+    # MLX renders on the calling thread; otherwise strips run in parallel (scipy filters
+    # and most NumPy work release the GIL). The output doesn't depend on scheduling.
+    workers = 1 if grain == "full" else max(1, min(pipeline.PIPELINE_THREADS, os.cpu_count() or 1))
+    n_above = 0
+    with ThreadPoolExecutor(workers) as pool:
+        mapper = map if workers == 1 else pool.map
+        for r0, r1, above, st in mapper(strip, range(0, h, strip_rows)):
+            n_above += above
+            for k, v in st.items():
+                stages[k] += v
+            log(f"  rows {r1}/{h}  ({time.perf_counter() - t0:.0f} s)")
+    stages["strips_wall"] = time.perf_counter() - tick
+    tick = time.perf_counter()
 
     report = ColourReport(
         source=str(img.metadata.get("source", "")), output=str(out_path), shape=(h, w),
@@ -328,7 +382,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
                      points_from_lad=points_from_lad(printer, process, ei).tolist(), viewing=asdict(viewing))
         if printer else None,
         grade=asdict(graded) if graded else None,
-        frac_above_datasheet=n_above / (h * w), seconds=time.perf_counter() - t0)
+        frac_above_datasheet=n_above / (h * w), seconds=0.0, stage_seconds=stages)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tifffile.imwrite(out_path, out, photometric="rgb", description=report.as_json(), metadata=None,
@@ -337,6 +391,9 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
         from PIL import Image
 
         Image.fromarray(np.round(out / 257.0).astype(np.uint8)).save(jpeg_path, quality=95)
+    lap("write")
+    report.seconds = time.perf_counter() - t0
+    log(f"  stages: " + ", ".join(f"{k} {v:.1f} s" for k, v in stages.items()))
     log(f"  wrote {out_path}{f' and {jpeg_path}' if jpeg_path else ''}; {report.frac_above_datasheet:.1%} of "
         f"pixels above the datasheet range (log E > {DATA_MAX_LOG_E}); {report.seconds:.0f} s")
     return report
