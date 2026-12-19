@@ -21,11 +21,18 @@ from pathlib import Path
 
 import numpy as np
 
-from . import colour, fit_colour, halation as hal, interlayer as il, spread
-from .datasheet import DATA_DIR
+from . import colour, fit_colour, halation as hal, interlayer as il, spread, stocks
 
-STOCK_JSON = DATA_DIR / "vision3_5219" / "stock_fit.json"
-MTF_JSON = DATA_DIR / "vision3_5219" / "mtf_fit.json"
+STOCK_JSON = stocks.get("5219").data_dir / "stock_fit.json"
+MTF_JSON = stocks.get("5219").data_dir / "mtf_fit.json"
+
+
+def stock_json(film: str = stocks.DEFAULT) -> Path:
+    return stocks.get(film).data_dir / "stock_fit.json"
+
+
+def mtf_json(film: str = stocks.DEFAULT) -> Path:
+    return stocks.get(film).data_dir / "mtf_fit.json"
 
 
 def load_spreads(path: Path = MTF_JSON) -> tuple[spread.Spread, spread.Spread, spread.Spread]:
@@ -50,9 +57,13 @@ class ColourProcess:
         return (max(s.margin_px(pixel_um) for s in self.spreads) + self.halation.margin_px(pixel_um)
                 + self.interlayer.margin_px(pixel_um))
 
+    @property
+    def film(self) -> str:
+        return self.stock.film
+
     def effective_exposure(self, H: np.ndarray, pixel_um: float, mode: str = "reflect",
                            halation_light: np.ndarray | None = None) -> np.ndarray:
-        """Layer exposures (h, w, 3) in 3200 K-equivalent lux-s → the exposures each layer
+        """Layer exposures (h, w, 3) in reference-equivalent lux-s → the exposures each layer
         develops as (same shape).
 
         ``halation_light``: the halation light (h, w, 3) computed elsewhere (e.g. on a coarse
@@ -76,11 +87,19 @@ class ColourProcess:
         return np.stack([np.interp(le[..., k], il._GRID, tables[k]) - fg[k] for k in range(3)], axis=-1)
 
 
-def load_5219(halation: hal.Halation | None = None, interlayer: il.Interlayer | None = None,
-              spreads: bool = True) -> ColourProcess:
-    """VISION3 500T 5219 in ECN-2: the fitted stock and MTF, with Step 13's defaults (rem-jet
-    halation, no interlayer inhibition) unless given."""
-    stock = fit_colour.from_json(STOCK_JSON)
-    return ColourProcess(stock, load_spreads() if spreads else (spread.NONE,) * 3,
+def load(film: str = stocks.DEFAULT, halation: hal.Halation | None = None,
+         interlayer: il.Interlayer | None = None, spreads: bool = True) -> ColourProcess:
+    """A colour negative in ECN-2 (``filmsim.stocks`` code): the fitted stock and MTF, with
+    Step 13's defaults (rem-jet halation, no interlayer inhibition) unless given."""
+    stock = fit_colour.from_json(stock_json(film))
+    if stock.film != film:
+        raise ValueError(f"{stock_json(film)} holds a fit for {stock.film}, not {film}")
+    return ColourProcess(stock, load_spreads(mtf_json(film)) if spreads else (spread.NONE,) * 3,
                          hal.REMJET if halation is None else halation,
                          il.OFF if interlayer is None else interlayer)
+
+
+def load_5219(halation: hal.Halation | None = None, interlayer: il.Interlayer | None = None,
+              spreads: bool = True) -> ColourProcess:
+    """VISION3 500T 5219 (``load("5219", ...)``)."""
+    return load("5219", halation, interlayer, spreads)

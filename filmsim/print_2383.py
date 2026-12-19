@@ -165,12 +165,14 @@ def lamp(wavelength_nm, temperature_k: float = LAMP_K) -> np.ndarray:
     return units.blackbody(wavelength_nm, temperature_k)
 
 
-def printing_transmittance(neg_dye_amounts, wavelength_nm=PRINT_WL, lamp_k: float = LAMP_K) -> np.ndarray:
-    """τ_k for negative dye amounts (..., 3) (above the 5219 D-min spectrum); returns (..., 3)."""
+def printing_transmittance(neg_dye_amounts, wavelength_nm=PRINT_WL, lamp_k: float = LAMP_K,
+                           film: str = "5219") -> np.ndarray:
+    """τ_k for negative dye amounts (..., 3) above the D-min spectrum of the negative ``film``
+    (a ``filmsim.stocks`` code); returns (..., 3)."""
     c = np.asarray(neg_dye_amounts, float)
     w = lamp(wavelength_nm, lamp_k) * spectral_sensitivity(wavelength_nm)  # (3, n)
     w = w / w.sum(axis=1, keepdims=True)
-    t = 10.0 ** -colour.spectral_density(c, wavelength_nm)
+    t = 10.0 ** -colour.spectral_density(c, wavelength_nm, film)
     return t @ w.T
 
 
@@ -212,24 +214,28 @@ def lab(xyz, white) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Printer:
-    """Printer lights t_k (log10 exposure factors) for the B, G, R print layers."""
+    """Printer lights t_k (log10 exposure factors) for the B, G, R print layers, printing
+    the negative ``film`` (a ``filmsim.stocks`` code: whose dyes the lamp shines through)."""
 
     lights_log_e: tuple[float, float, float]
     notes: dict = field(default_factory=dict, compare=False, hash=False)
+    film: str = "5219"
 
     def trimmed(self, points=(0.0, 0.0, 0.0)) -> "Printer":
         """Printer lights changed by ``points`` (+ = more exposure = darker print)."""
         return Printer(tuple(t + p * PRINTER_POINT_LOG_E for t, p in zip(self.lights_log_e, np.broadcast_to(points, 3))),
-                       self.notes)
+                       self.notes, self.film)
 
     def print_log_exposure(self, neg_dye_amounts) -> np.ndarray:
-        return np.log10(printing_transmittance(neg_dye_amounts)) + np.asarray(self.lights_log_e)
+        return (np.log10(printing_transmittance(neg_dye_amounts, film=self.film))
+                + np.asarray(self.lights_log_e))
 
     def print_dye_amounts(self, neg_dye_amounts) -> np.ndarray:
         return print_dye_amounts(self.print_log_exposure(neg_dye_amounts))
 
 
-def lad_printer(lad_neg_dye_amounts, visual_density_aim: float = LAD_VISUAL_DENSITY) -> Printer:
+def lad_printer(lad_neg_dye_amounts, visual_density_aim: float = LAD_VISUAL_DENSITY,
+                film: str = "5219") -> Printer:
     """Printer lights that print the LAD patch neutral at visual density ``visual_density_aim``.
 
     Neutral means CIELAB a* = b* = 0 against the print's own D-min under xenon: the viewer
@@ -239,7 +245,7 @@ def lad_printer(lad_neg_dye_amounts, visual_density_aim: float = LAD_VISUAL_DENS
     from scipy.optimize import least_squares
 
     white = print_white_xyz()
-    tau = np.log10(printing_transmittance(lad_neg_dye_amounts))
+    tau = np.log10(printing_transmittance(lad_neg_dye_amounts, film=film))
 
     def resid(t):
         c = print_dye_amounts(tau + t)
@@ -252,7 +258,7 @@ def lad_printer(lad_neg_dye_amounts, visual_density_aim: float = LAD_VISUAL_DENS
     sol = least_squares(resid, t0, xtol=1e-14, ftol=1e-14, gtol=1e-14)
     return Printer(tuple(map(float, sol.x)), notes=dict(lad_neg_dye_amounts=list(map(float, lad_neg_dye_amounts)),
                                                          visual_density_aim=visual_density_aim,
-                                                         residual=list(map(float, sol.fun))))
+                                                         residual=list(map(float, sol.fun))), film=film)
 
 
 # --------------------------------------------------------------------------- display
@@ -290,12 +296,12 @@ LUT_N = 49
 
 
 @lru_cache(maxsize=4)
-def _neg_lut(n: int = LUT_N, lamp_k: float = LAMP_K) -> np.ndarray:
-    """log10 τ_k on an n³ grid of negative dye amounts, (n, n, n, 3)."""
+def _neg_lut(n: int = LUT_N, lamp_k: float = LAMP_K, film: str = "5219") -> np.ndarray:
+    """log10 τ_k on an n³ grid of the negative's dye amounts, (n, n, n, 3)."""
     g = np.linspace(*NEG_RANGE, n)
     c = np.stack(np.meshgrid(g, g, g, indexing="ij"), axis=-1).reshape(-1, 3)
     wl = PRINT_WL
-    return np.log10(printing_transmittance(c, wl, lamp_k)).reshape(n, n, n, 3)
+    return np.log10(printing_transmittance(c, wl, lamp_k, film)).reshape(n, n, n, 3)
 
 
 @lru_cache(maxsize=4)
@@ -362,7 +368,7 @@ def print_image(neg_dye_amounts: np.ndarray, printer: Printer, rows_per_chunk: i
                 viewing: Viewing = THEATRE) -> np.ndarray:
     """Linear display RGB (sRGB primaries, D65; the print's D-min = 1) for negative dye
     amounts per pixel (h, w, 3), through the printer, xenon projection and ``viewing``."""
-    neg, prn = _neg_lut(), _print_lut()
+    neg, prn = _neg_lut(film=printer.film), _print_lut()
     white = print_white_xyz()
     m = display_matrix(white)
     t = np.asarray(printer.lights_log_e)

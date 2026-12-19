@@ -1,4 +1,4 @@
-"""Fit the colour stock (``filmsim.colour``) to the 5219 characteristic and granularity curves.
+"""Fit a colour stock (``filmsim.colour``) to its characteristic and granularity curves (5219, 5207).
 
 All three layers are fitted jointly, because each Status M channel mixes all three dyes
 (the unwanted absorptions). Two kinds of residual:
@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import least_squares
 
-from . import colour, model, units
+from . import colour, model, stocks
 from .datasheet import load_csv
 
 GRAIN_WEIGHT = 0.4  # a 10% granularity error weighs like a 0.04 D density error
@@ -56,16 +56,26 @@ class LayerPrior:
 @dataclass
 class ColourFitConfig:
     priors: tuple[LayerPrior, LayerPrior, LayerPrior] = (LayerPrior(), LayerPrior(), LayerPrior())
-    data_file: str = "vision3_5219/characteristic_curves.csv"
-    grain_file: str = "vision3_5219/rms_granularity.csv"
+    film: str = "5219"  # product code (filmsim.stocks); sets the files and units below when they are None
+    data_file: str | None = None  # default <film dir>/characteristic_curves.csv
+    grain_file: str | None = None  # default <film dir>/rms_granularity.csv
     log_exposure_range: tuple[float, float] = (-4.0, 1.0)  # the whole graph
     fit_grain: bool = True
     fix_cover_density: float | None = None  # hold every sublayer's cover density fixed (stage 1)
     grain_step: float = 0.1  # spacing of the granularity points used (log rel. E)
-    aperture_um: float = 48.0  # H-1-5219 p.3
+    aperture_um: float = 48.0  # H-1-5219 and H-1-5207 p.3
     linear_grain: bool = False  # linearised Status M granularity (fast; stage 2 of fit_stock)
     n_quad: int = 32
-    photons_per_um2_per_lux_s: float = units.PHOTONS_PER_UM2_PER_LUX_S_TUNGSTEN
+    photons_per_um2_per_lux_s: float | None = None  # default: the film's reference light
+
+    def __post_init__(self):
+        st = stocks.get(self.film)
+        if self.data_file is None:
+            self.data_file = f"{st.directory}/characteristic_curves.csv"
+        if self.grain_file is None:
+            self.grain_file = f"{st.directory}/rms_granularity.csv"
+        if self.photons_per_um2_per_lux_s is None:
+            self.photons_per_um2_per_lux_s = st.photons_per_um2_per_lux_s
 
 
 @dataclass
@@ -169,7 +179,7 @@ def unpack(x, cfg: ColourFitConfig) -> colour.ColourStock:
                                     float(cfg.fix_cover_density if cfg.fix_cover_density is not None
                                           else np.exp(v[f"{layer}.ln_cover_density[{p}]"])) for p in range(2)))
         layers.append(model.Stock(pops, (dev,), cfg.photons_per_um2_per_lux_s))
-    return colour.ColourStock(tuple(layers))
+    return colour.ColourStock(tuple(layers), film=cfg.film)
 
 
 # ----------------------------------------------------------------- residuals
@@ -265,15 +275,17 @@ def evaluate(x, cfg: ColourFitConfig, curves=None, grain=None, n_quad: int = 64,
 
 def to_json(res: ColourFitResult, path: Path, extra: dict | None = None):
     cfg = res.config
+    st = stocks.get(cfg.film)
     doc = {
+        "film": cfg.film,
         "model": "filmsim.colour (three grain layers of two coverage sublayers forming dyes; Status M from the "
                  "dye spectra)",
         "fitted_to": [cfg.data_file] + ([cfg.grain_file] if cfg.fit_grain else []),
-        "source": "KODAK Publication H-1-5219 (March 2022), Sensitometric Curves and Diffuse rms Granularity Curves "
+        "source": f"{st.publication}, Sensitometric Curves and Diffuse rms Granularity Curves "
                   "p.3, Spectral Dye Density p.4; Status M from ANSI/ISO 5-3-1995 Table 4",
-        "fit_conditions": "ECN-2; 3200 K tungsten, 1/50 s; Status M densitometry; granularity through a 48 um "
+        "fit_conditions": f"ECN-2; {st.sensitometry}; Status M densitometry; granularity through a 48 um "
                           "aperture",
-        "log_exposure_units": "log10 3200 K-equivalent lux-s (filmsim.layers)",
+        "log_exposure_units": f"log10 {st.reference_cct:.0f} K-equivalent lux-s (filmsim.layers)",
         "photons_per_um2_per_lux_s": cfg.photons_per_um2_per_lux_s,
         "fixed": {layer: {"radius_sigma": pr.radius_sigma, "quantum_efficiency": pr.quantum_efficiency,
                           "cloud_radius_ratio": pr.cloud_radius_ratio,
@@ -303,4 +315,4 @@ def from_json(path: Path) -> colour.ColourStock:
         dev = model.Development(**{**dv, **{k: tuple(dv[k]) for k in ("threshold_median", "fog_fraction",
                                                                        "coverage_density") if k in dv}})
         layers.append(model.Stock(pops, (dev,), doc["photons_per_um2_per_lux_s"]))
-    return colour.ColourStock(tuple(layers))
+    return colour.ColourStock(tuple(layers), film=doc.get("film", "5219"))

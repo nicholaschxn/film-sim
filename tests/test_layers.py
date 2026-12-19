@@ -10,13 +10,24 @@ TUNGSTEN = units.blackbody(WL, 3200.0)
 DAYLIGHT = units.blackbody(WL, 5500.0)
 
 
-def test_filter_csv_names_its_source():
-    notes = " ".join(datasheet.source_notes(layers.FILTER_CSV))
-    assert "kodak.com" in notes and "WRATTEN" in notes
-    d = datasheet.load_csv(layers.FILTER_CSV)
-    assert {"85", "85B", "85C"} <= set(d["filter"])
-    np.testing.assert_allclose(d["transmittance"].astype(float),
-                               10 ** -d["diffuse_density"].astype(float), rtol=2e-3)
+def test_filter_csvs_name_their_source():
+    names = set()
+    for path in layers.FILTER_CSVS:
+        notes = " ".join(datasheet.source_notes(path))
+        assert "kodak.com" in notes and "WRATTEN" in notes
+        d = datasheet.load_csv(path)
+        names |= set(d["filter"])
+        np.testing.assert_allclose(d["transmittance"].astype(float),
+                                   10 ** -d["diffuse_density"].astype(float), rtol=2e-3)
+    assert {"85", "85B", "85C", "80A"} <= names
+
+
+def test_80a_filter_factor_is_about_two_stops():
+    """Kodak's 80A converts 3200 K to daylight balance at a nominal 2-stop factor; its
+    photopic transmittance under 3200 K is −1.84 stops."""
+    y = layers._photopic(WL)
+    t = np.trapezoid(TUNGSTEN * y * layers.filter_transmittance("80A", WL), WL) / np.trapezoid(TUNGSTEN * y, WL)
+    assert np.log2(t) == pytest.approx(-2.0, abs=0.2)
 
 
 def test_no85_filter_factor_is_two_thirds_stop():

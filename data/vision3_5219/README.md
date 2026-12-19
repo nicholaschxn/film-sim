@@ -31,7 +31,7 @@ Fitted from these data:
 
 - [`stock_fit.json`](stock_fit.json): the colour stock (grain, dye-cloud and fog
   parameters of all three layers), fitted jointly to the characteristic curves and the
-  granularity curves (Steps 11–12, `scripts/fit_stock_5219.py`). It also records the
+  granularity curves (Steps 11–12, `scripts/fit_stock_colour.py`). It also records the
   granularity-axis offset and the midscale-neutral and D-min checks. Plot:
   [`docs/images/step12_colour_stock.png`](../../docs/images/step12_colour_stock.png).
 - [`mtf_fit.json`](mtf_fit.json): per-layer light scattering and adjacency, fitted to

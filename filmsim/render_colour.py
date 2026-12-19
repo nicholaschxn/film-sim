@@ -57,12 +57,13 @@ class ColourRenderResult:
     pixel_um: float
     origin_px: tuple[int, int]
     stats: dict = field(default_factory=dict)
+    film: str = "5219"  # whose dye spectra (filmsim.stocks)
 
     def status_m(self, rows_per_chunk: int = 64) -> np.ndarray:
         """Status M B, G, R densities per pixel, (h, w, 3)."""
         out = np.empty(self.dye_amounts.shape)
         for r in range(0, out.shape[0], rows_per_chunk):
-            out[r:r + rows_per_chunk] = colour.status_m_from_amounts(self.dye_amounts[r:r + rows_per_chunk])
+            out[r:r + rows_per_chunk] = colour.status_m_from_amounts(self.dye_amounts[r:r + rows_per_chunk], film=self.film)
         return out
 
 
@@ -97,4 +98,4 @@ def render(exposure, stock: colour.ColourStock, pixel_um: float, shape: tuple[in
         stats.append(res.stats)
     t = np.stack(t, axis=-1)
     amounts = -np.log10(np.maximum(t, 1e-30)) - stock.fog_grain_amounts()
-    return ColourRenderResult(t, amounts, pixel_um, tuple(origin_px), {"layers": stats})
+    return ColourRenderResult(t, amounts, pixel_um, tuple(origin_px), {"layers": stats}, stock.film)

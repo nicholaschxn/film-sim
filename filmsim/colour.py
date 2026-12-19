@@ -1,4 +1,4 @@
-"""Colour-negative tone model: three grain layers forming dyes (Step 11, VISION3 500T 5219).
+"""Colour-negative tone model: three grain layers forming dyes (Step 11; VISION3 5219, 5207).
 
 Each emulsion layer k (blue-, green-, red-sensitive) is the Boolean grain model of
 ``filmsim.model``: Poisson crystals in two log-normal populations, Poisson photon
@@ -22,8 +22,12 @@ revisits this with the cloud density that granularity requires.
 The R/G/B densities are not assumed: they are ISO Status M densities of D(λ)
 (``filmsim.densitometry``), as Kodak measured them.
 
-Exposure H_k is in 3200 K-equivalent lux-s (``filmsim.layers``): the characteristic
-curves were exposed with 3200 K tungsten, so a neutral exposure has H_B = H_G = H_R.
+Exposure H_k is in reference-equivalent lux-s (``filmsim.layers``): the characteristic
+curves were exposed with the stock's reference light (5219: 3200 K tungsten; 5207: 5500 K
+daylight), so a neutral exposure under that light has H_B = H_G = H_R.
+
+The dye spectra belong to the stock: every spectral function takes ``film`` (a product code
+from ``filmsim.stocks``, default 5219), and a ``ColourStock`` carries its own.
 """
 
 from __future__ import annotations
@@ -33,11 +37,11 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import datasheet, densitometry, model
+from . import datasheet, densitometry, model, stocks
 
 LN10 = np.log(10.0)
 
-STOCK_DIR = datasheet.DATA_DIR / "vision3_5219"
+STOCK_DIR = stocks.get("5219").data_dir  # the default film's data (see stocks.get(film).data_dir)
 LAYERS = ("B", "G", "R")  # blue-, green-, red-sensitive
 DYES = ("yellow", "magenta", "cyan")  # the dye each layer forms
 WL = np.arange(400.0, 800.0 + 0.5, 1.0)  # the dye graph's range
@@ -46,8 +50,8 @@ PROCESS_TIME_MIN = 3.25  # ECN-2 colour developer, 3 min 15 s (Kodak H-24.07)
 
 
 @lru_cache(maxsize=None)
-def _dye_table():
-    d = datasheet.load_csv(STOCK_DIR / "spectral_dye_density.csv")
+def _dye_table(film: str = stocks.DEFAULT):
+    d = datasheet.load_csv(stocks.get(film).data_dir / "spectral_dye_density.csv")
     out = {}
     for name in DYES + ("midscale_neutral", "minimum"):
         m = d["curve"] == name
@@ -55,18 +59,18 @@ def _dye_table():
     return out
 
 
-def dye_curve(name: str, wavelength_nm=WL) -> np.ndarray:
+def dye_curve(name: str, wavelength_nm=WL, film: str = stocks.DEFAULT) -> np.ndarray:
     """A curve of the datasheet's dye graph, held at its end values outside the traced range."""
-    return np.interp(wavelength_nm, *_dye_table()[name])
+    return np.interp(wavelength_nm, *_dye_table(film)[name])
 
 
-def dye_spectra(wavelength_nm=WL) -> np.ndarray:
+def dye_spectra(wavelength_nm=WL, film: str = stocks.DEFAULT) -> np.ndarray:
     """a_k(λ): peak-normalized yellow, magenta, cyan densities, shape (3, n)."""
-    return np.stack([dye_curve(n, wavelength_nm) for n in DYES])
+    return np.stack([dye_curve(n, wavelength_nm, film) for n in DYES])
 
 
-def dmin_spectrum(wavelength_nm=WL) -> np.ndarray:
-    return dye_curve("minimum", wavelength_nm)
+def dmin_spectrum(wavelength_nm=WL, film: str = stocks.DEFAULT) -> np.ndarray:
+    return dye_curve("minimum", wavelength_nm, film)
 
 
 @dataclass(frozen=True)
@@ -79,11 +83,12 @@ class ColourStock:
 
     layers: tuple[model.Stock, model.Stock, model.Stock]
     time_min: float = PROCESS_TIME_MIN
+    film: str = stocks.DEFAULT  # product code: whose dye spectra and D-min (filmsim.stocks)
     notes: dict = field(default_factory=dict, compare=False, hash=False)
 
     def layer_amounts(self, log_exposure, n_quad: int = 48) -> np.ndarray:
         """Each layer's total dye amount (``model.density``, fog included) for log10 layer
-        exposures (..., 3) in 3200 K-equivalent lux-s; returns (..., 3)."""
+        exposures (..., 3) in reference-equivalent lux-s; returns (..., 3)."""
         le = np.asarray(log_exposure, float)
         return np.stack([np.reshape(model.density(le[..., k], s, self.time_min, n_quad), le.shape[:-1])
                          for k, s in enumerate(self.layers)], axis=-1)
@@ -96,7 +101,7 @@ class ColourStock:
 
     def dye_amounts(self, log_exposure, n_quad: int = 48) -> np.ndarray:
         """c_k: dye amounts on top of the datasheet's D-min spectrum, for log10 layer exposures
-        (..., 3) in 3200 K-equivalent lux-s; returns (..., 3)."""
+        (..., 3) in reference-equivalent lux-s; returns (..., 3)."""
         return self.layer_amounts(log_exposure, n_quad) - self.fog_grain_amounts(n_quad)
 
     def max_dye_amounts(self) -> np.ndarray:
@@ -104,20 +109,20 @@ class ColourStock:
         return np.array([model.max_density(s, self.time_min) for s in self.layers]) - self.fog_grain_amounts()
 
 
-def spectral_density(dye_amounts, wavelength_nm=WL) -> np.ndarray:
+def spectral_density(dye_amounts, wavelength_nm=WL, film: str = stocks.DEFAULT) -> np.ndarray:
     """D(λ) = D_min(λ) + Σ c_k a_k(λ) for dye amounts (..., 3); returns (..., n)."""
-    return dmin_spectrum(wavelength_nm) + np.asarray(dye_amounts, float) @ dye_spectra(wavelength_nm)
+    return dmin_spectrum(wavelength_nm, film) + np.asarray(dye_amounts, float) @ dye_spectra(wavelength_nm, film)
 
 
-def status_m_from_amounts(dye_amounts, wavelength_nm=WL) -> np.ndarray:
+def status_m_from_amounts(dye_amounts, wavelength_nm=WL, film: str = stocks.DEFAULT) -> np.ndarray:
     """Status M B, G, R densities of the film with these dye amounts."""
-    return densitometry.status_m(spectral_density(dye_amounts, wavelength_nm), wavelength_nm)
+    return densitometry.status_m(spectral_density(dye_amounts, wavelength_nm, film), wavelength_nm)
 
 
-def status_m_jacobian(dye_amounts, wavelength_nm=WL) -> np.ndarray:
+def status_m_jacobian(dye_amounts, wavelength_nm=WL, film: str = stocks.DEFAULT) -> np.ndarray:
     """d(Status M B, G, R) / d(c_B, c_G, c_R) at the given dye amounts, shape (3 channels, 3 layers)."""
-    p = densitometry.status_m_products(wavelength_nm) * 10.0 ** -spectral_density(dye_amounts, wavelength_nm)
-    return (p / p.sum(axis=1, keepdims=True)) @ dye_spectra(wavelength_nm).T
+    p = densitometry.status_m_products(wavelength_nm) * 10.0 ** -spectral_density(dye_amounts, wavelength_nm, film)
+    return (p / p.sum(axis=1, keepdims=True)) @ dye_spectra(wavelength_nm, film).T
 
 
 def layer_granularity(log_exposure, stock: ColourStock, aperture_diameter_um: float = 48.0,
@@ -133,7 +138,7 @@ def channel_granularity_linear(log_exposure, stock: ColourStock, aperture_diamet
     Jacobian and σ_k each layer's fluctuation. Exact only for thin dye; it overstates
     dense coverage sublayers (see ``channel_granularity``). Fast: a fitting stage."""
     le = float(log_exposure)
-    j = status_m_jacobian(stock.dye_amounts(np.full(3, le)))
+    j = status_m_jacobian(stock.dye_amounts(np.full(3, le)), film=stock.film)
     return np.sqrt((j**2) @ (layer_granularity(le, stock, aperture_diameter_um, n_quad, n_d) ** 2))
 
 
@@ -163,9 +168,9 @@ def channel_granularity(log_exposure, stock: ColourStock, aperture_diameter_um: 
     wl = np.arange(WL[0], WL[-1] + 1e-9, step_nm)
     prod = densitometry.status_m_products(wl)
     prod = prod / prod.sum(axis=1, keepdims=True)
-    a = dye_spectra(wl)
+    a = dye_spectra(wl, stock.film)
     fog = np.array([s.development(stock.time_min).base_fog_density for s in stock.layers])
-    base = 10.0 ** -(dmin_spectrum(wl) + (fog - stock.fog_grain_amounts()) @ a)
+    base = 10.0 ** -(dmin_spectrum(wl, stock.film) + (fog - stock.fog_grain_amounts()) @ a)
     # one distance grid for all sublayers: each contributes n_d points over its own range
     reach = [2 * s.development(stock.time_min).developed_radius_ratio * p.radius_median * np.exp(6.0 * p.radius_sigma)
              for s in stock.layers for p in s.populations]
@@ -195,11 +200,12 @@ def channel_granularity(log_exposure, stock: ColourStock, aperture_diameter_um: 
 
 def status_m_density(log_exposure, stock: ColourStock, n_quad: int = 48) -> np.ndarray:
     """Status M B, G, R densities for log10 layer exposures (..., 3)."""
-    return status_m_from_amounts(stock.dye_amounts(log_exposure, n_quad))
+    return status_m_from_amounts(stock.dye_amounts(log_exposure, n_quad), film=stock.film)
 
 
 def neutral_status_m(log_exposure, stock: ColourStock, n_quad: int = 48) -> np.ndarray:
-    """Status M B, G, R densities for a neutral 3200 K exposure (all layers at log_exposure)."""
+    """Status M B, G, R densities for a neutral exposure under the stock's reference light
+    (all layers at log_exposure)."""
     le = np.asarray(log_exposure, float)
     return status_m_density(np.repeat(le[..., None], 3, axis=-1), stock, n_quad)
 
@@ -213,16 +219,18 @@ def midscale_check(stock: ColourStock, band=(410.0, 780.0)) -> dict:
     """
     from scipy.optimize import brentq
 
-    target = densitometry.status_m(dye_curve("midscale_neutral"), WL)
+    f = stock.film
+    neutral = dye_curve("midscale_neutral", WL, f)
+    target = densitometry.status_m(neutral, WL)
     le = brentq(lambda x: float(neutral_status_m(x, stock)[1]) - target[1], -4.0, 1.0, xtol=1e-6)
     amounts = stock.dye_amounts(np.full(3, le))
-    model_spec = spectral_density(amounts)
+    model_spec = spectral_density(amounts, WL, f)
     sel = (WL >= band[0]) & (WL <= band[1])
-    err = (model_spec - dye_curve("midscale_neutral"))[sel]
+    err = (model_spec - neutral)[sel]
     # the best any mix of the three dyes can do (D-min fixed): the floor for this check
-    a = dye_spectra().T[sel]
-    best = np.linalg.lstsq(a, (dye_curve("midscale_neutral") - dmin_spectrum())[sel], rcond=None)[0]
-    floor = a @ best + dmin_spectrum()[sel] - dye_curve("midscale_neutral")[sel]
+    a = dye_spectra(WL, f).T[sel]
+    best = np.linalg.lstsq(a, (neutral - dmin_spectrum(WL, f))[sel], rcond=None)[0]
+    floor = a @ best + dmin_spectrum(WL, f)[sel] - neutral[sel]
     return dict(log_exposure=float(le), dye_amounts=amounts.tolist(), best_dye_amounts=best.tolist(),
                 status_m_model=neutral_status_m(le, stock).tolist(), status_m_datasheet=target.tolist(),
                 rms_error=float(np.sqrt(np.mean(err**2))), max_abs_error=float(np.max(np.abs(err))),

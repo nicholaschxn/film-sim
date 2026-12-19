@@ -111,7 +111,7 @@ def narrow_band_gap(stock: colour.ColourStock, inter: Interlayer, level: float =
             h[..., [j for j in range(3) if j != layer]] = H_FLOOR
         le = np.log10(inter.apply(h, stock, 1.0, "wrap")[0, 0])
         c = np.array([np.interp(le[k], _GRID, tables[k]) - fg[k] for k in range(3)])
-        return float(colour.status_m_from_amounts(c)[layer])
+        return float(colour.status_m_from_amounts(c, film=stock.film)[layer])
 
     d0 = blue(-9.0, True)
     xw = brentq(lambda x: blue(x, True) - d0 - level, -6.0, 1.0, xtol=1e-7)
@@ -119,13 +119,13 @@ def narrow_band_gap(stock: colour.ColourStock, inter: Interlayer, level: float =
     return xw - xn
 
 
-def kodak_gaps(uv_cut_log_e: float = 0.04) -> np.ndarray:
+def kodak_gaps(uv_cut_log_e: float = 0.04, film: str = "5219") -> np.ndarray:
     """Kodak's narrow-band gaps, B, G, R (positive: the spectral graph reads faster than the
-    3200 K curves at D-min + 0.2; Step 10's ``layers.balance_at_3200k``). Blue is reduced by
-    the part a UV cut explains."""
+    white-light curves at D-min + 0.2; Step 10's ``layers.balance_at_reference``). Blue is
+    reduced by the part a UV cut explains."""
     from . import layers
 
-    b = layers.balance_at_3200k()
+    b = layers.balance_at_reference(film=film)
     gaps = np.array([b[k][1] - b[k][0] for k in colour.LAYERS])
     gaps[0] -= uv_cut_log_e
     return gaps
@@ -140,7 +140,7 @@ def kodak_gap_preset(stock: colour.ColourStock, gaps=None, level: float = 0.2, s
     """
     from scipy.optimize import brentq
 
-    gaps = kodak_gaps() if gaps is None else np.asarray(gaps, float)
+    gaps = kodak_gaps(film=stock.film) if gaps is None else np.asarray(gaps, float)
 
     def row_matrix(k, m):
         return tuple(tuple(m if (i == k and j != k) else 0.0 for j in range(3)) for i in range(3))
@@ -159,5 +159,5 @@ def kodak_gap_preset(stock: colour.ColourStock, gaps=None, level: float = 0.2, s
         got.append(float(gaps[k]))
     matrix = tuple(tuple(ms[i] if j != i else 0.0 for j in range(3)) for i in range(3))
     return Interlayer(matrix, sigma_um, notes=dict(
-        source="Step 10 narrow-band vs white-light speed gaps (layers.balance_at_3200k)",
+        source="Step 10 narrow-band vs white-light speed gaps (layers.balance_at_reference)", film=stock.film,
         target_gaps=[float(g) for g in gaps], gaps_without_inhibition=base, gaps_reached=got, m=ms, level=level))

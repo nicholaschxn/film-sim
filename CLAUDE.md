@@ -471,7 +471,7 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     so practical exposures stay inside the data.
 - **Three-layer renderer (Step 12, 2026-12-19):** `filmsim/render_colour.py`, the
   coverage/fog extensions in `filmsim/model.py`, `render_ref.py` and `render_mlx.py`,
-  and the joint fit in `filmsim/fit_colour.py`. `scripts/fit_stock_5219.py` (~1 hour)
+  and the joint fit in `filmsim/fit_colour.py`. `scripts/fit_stock_colour.py` (~1 hour)
   writes `data/vision3_5219/stock_fit.json` and `docs/images/step12_colour_stock.png`;
   `--from-json` redraws the figure. A test checks the stored parameter vector rebuilds
   the stored stock (a full refit is too slow for the suite).

@@ -120,7 +120,7 @@ def test_json_records_its_source():
 
 def test_parameter_vector_reproduces_the_stored_stock(stock):
     """Guards against the code and stock_fit.json drifting apart. (A full refit,
-    ``scripts/fit_stock_5219.py``, takes about an hour.) Compared to 1e-12 relative,
+    ``scripts/fit_stock_colour.py``, takes about an hour.) Compared to 1e-12 relative,
     because exp() may differ in the last bit between platforms."""
     import dataclasses
 
