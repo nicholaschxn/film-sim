@@ -27,9 +27,19 @@ files with `filmsim.datasheet.load_csv()`.
 | `spectral_dye_density.csv` | Spectral Dye Density Curves (p.4) | Y/M/C dyes (peak 1.0), midscale neutral and D-min vs. nm, 400–800 nm |
 | `datasheet_values.csv` | Text and tables (pp.1–3) | EI by light source, reciprocity, process, base, exposure times, aperture, LAD |
 
-[`tone_fit.json`](tone_fit.json) holds the colour tone model fitted to the characteristic
-curves (Step 11, `scripts/fit_tone_5219.py`). It also records the midscale-neutral and
-D-min checks. Plot: [`docs/images/step11_colour_tone.png`](../../docs/images/step11_colour_tone.png).
+Fitted from these data:
+
+- [`stock_fit.json`](stock_fit.json): the colour stock (grain, dye-cloud and fog
+  parameters of all three layers), fitted jointly to the characteristic curves and the
+  granularity curves (Steps 11–12, `scripts/fit_stock_5219.py`). It also records the
+  granularity-axis offset and the midscale-neutral and D-min checks. Plot:
+  [`docs/images/step12_colour_stock.png`](../../docs/images/step12_colour_stock.png).
+- [`mtf_fit.json`](mtf_fit.json): per-layer light scattering and adjacency, fitted to
+  `mtf.csv` (Step 12, `scripts/mtf_5219.py`).
+
+The granularity graph's x axis is relative. `fit_colour.grain_offset` ties it to lux-s
+by matching the graph's own density curves to the characteristic curves: one offset for
+all three channels, log E = rel − 3.84 (per channel B −3.76, G and R −3.88).
 
 ## Conditions
 

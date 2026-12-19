@@ -73,7 +73,8 @@ filmsim/upsample.py   RGB → spectra (Jakob & Hanika 2019)
 filmsim/layers.py     three-layer colour exposure (5219)
 filmsim/densitometry.py Status M densities from spectra
 filmsim/colour.py     colour tone model (layers → dyes → Status M)
-filmsim/fit_colour.py fitting it to the 5219 curves
+filmsim/fit_colour.py fitting it to the 5219 curves and granularity
+filmsim/render_colour.py three-layer rendering (reference or MLX per layer)
 filmsim/measure.py    density, granularity, MTF measurement
 tests/                pytest
 notebooks/            calibration plots
@@ -411,9 +412,8 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     Revisit it in Step 13.
   - **Speed:** a full 48 MP layer-exposure map takes about 10 s in NumPy.
 - **Colour tone model (Step 11, 2026-12-19):** `filmsim/colour.py`, `filmsim/fit_colour.py`,
-  `filmsim/densitometry.py`. `scripts/fit_tone_5219.py` writes
-  `data/vision3_5219/tone_fit.json` and `docs/images/step11_colour_tone.png`; a test
-  checks the JSON matches a refit (~16 s).
+  `filmsim/densitometry.py`. (Step 12 replaced the tone-only fit with a joint tone +
+  granularity fit; see below. The numbers in this section are the Step 11 fit.)
   - **Model:** each layer (B, G, R) is the Step 2 Boolean model: two log-normal
     populations, Poisson absorption, log-normal thresholds.
     - A layer's `model.density` is read as its **dye amount** c_k: the density its dye
@@ -459,3 +459,95 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
   - **Shoulder:** the curves are still rising at log E +1, which is about 9 stops over
     metered grey at EI 500. The model's ceilings are 2.16 / 2.06 / 1.98 (dye amounts),
     so practical exposures stay inside the data.
+- **Three-layer renderer (Step 12, 2026-12-19):** `filmsim/render_colour.py`, the
+  coverage/fog extensions in `filmsim/model.py`, `render_ref.py` and `render_mlx.py`,
+  and the joint fit in `filmsim/fit_colour.py`. `scripts/fit_stock_5219.py` (~1 hour)
+  writes `data/vision3_5219/stock_fit.json` and `docs/images/step12_colour_stock.png`;
+  `--from-json` redraws the figure. A test checks the stored parameter vector rebuilds
+  the stored stock (a full refit is too slow for the suite).
+  - **Why not additive dye clouds:** Kodak's granularity falls at high density, but
+    for overlapping, additive clouds σ_D depends only on the mean coverage and can only
+    rise. Additive clouds gave 2–4× too much grain at mid and high density.
+  - **Coverage sublayers (decided):** each population is a sublayer whose covered
+    points have density D_p (τ_p = 10^−D_p); overlapping clouds add nothing (coupler
+    starvation). Mean T_p = τ + (1−τ)e^−m; covariance (1−τ)² e^−2m (e^μ(d) − 1);
+    sublayers are independent, so T and E[T T'] are products. τ = 0 is exactly the
+    opaque model. `Development.coverage_density` turns it on.
+  - **Fog grains:** Kodak's toe granularity (σ B 0.028, G 0.0075, R 0.0055) needs
+    grains that develop without exposure: a `fog_fraction` f of the fast crystals,
+    P = f + (1−f)P_dev. Their dye is part of Kodak's D-min spectrum, so `dye_amounts`
+    subtracts `fog_grain_amounts()`. Renderers rescale the photon uniform,
+    u' = (u − f)/(1 − f), and fog crystals get u < f (`render_ref.fog_rescaled`).
+  - **Channel granularity (exact):** a densitometer averages spectral transmittance over
+    its aperture, and each sublayer point is either covered (dye D_p a_k(λ)) or not, so
+    E[T_ch(x) T_ch(x + d)] = Σ_λλ' w w' C C' Π_kp (P00 + P01 (f + f') + P11 f f') with
+    the two-point coverage probabilities from `model.coverage_terms`
+    (`colour.channel_granularity`). One distance grid joins every sublayer's range;
+    5 nm and 101 points per sublayer are within 0.4% of converged (~35 ms per exposure).
+    - The linearised form σ_ch² = Σ_k J² σ_k² (J the Status M Jacobian) overstates
+      granularity by up to ~12% at high density; it is exact only for thin dye (test).
+      The first fit used it; it is kept as `channel_granularity_linear` for stage 2.
+    - Checked against a render with point-sized pixels (0.05 µm, lattice 1, 6 µm
+      aperture): G and R within 1%; B's absolute check suffers from its large clouds in
+      a small patch, but its channel / layer ratio matches (0.82 vs 0.83).
+    - Rendered per-pixel spectra (from pixel-mean dye amounts) sit between the exact
+      and the linearised forms, since averaging layer amounts before forming spectra is
+      a partial linearisation. Steps 14–15 should average spectral (or channel)
+      transmittance over points instead.
+  - **Granularity axis:** relative; tied to lux-s by one offset, log E = rel − 3.836,
+    from the graph's own density curves (per channel B −3.755, G and R −3.875).
+  - **Joint fit:** 37 parameters (per layer: two sublayers × ln density, ln threshold,
+    ln threshold sd, ln cover density; fog; two ln radii; fog fraction). Residuals are
+    density errors plus `GRAIN_WEIGHT` (0.4) × ln(model σ / Kodak σ); with the linear
+    form, 0.2 gave tone 0.020 but grain worst 12–17%. Three stages (`fit_stock`):
+    1. tone only, cover density 6 (38 evaluations);
+    2. joint with the linearised granularity (54 evaluations, ~8 min);
+    3. joint with the exact granularity, from stage 2 (34 evaluations, ~50 min).
+    Going straight from 1 to 3 converged elsewhere: no blue fog grains, 0.72 of cyan
+    fog dye, blue granularity 31% RMS off.
+  - **Results:** tone worst B 0.022, G 0.011, R 0.009 D (target 0.05). Granularity
+    RMS / worst: B 3.0 / 7.4%, G 3.9 / 8.9%, R 6.4 / 16.0% (target ~10%; R's worst
+    point is the toe edge at log E −3.8, 4.8 vs 5.5). Midscale neutral 0.013 D RMS
+    (floor 0.010). D-min 0.841 / 0.582 / 0.192 vs. 0.841 / 0.584 / 0.189.
+  - **Parameters to keep an eye on:**
+    - the G fast sublayer's radius sits on its 3 µm bound (cloud 7.8 µm across, faint,
+      cover density 0.13): large, faint clouds are plausible under starvation, but it
+      is a bound;
+    - B fog fraction 0.25 puts 0.44 of yellow fog dye inside Kodak's D-min spectrum to
+      reproduce blue's toe grain. Instrument noise in Kodak's blue channel can't be
+      ruled out;
+    - slow-sublayer threshold sds are now 3.0–4.8 (effective spreads, as in Step 11);
+    - radii: fast B 1.05, G 3.0, R 0.43 µm; slow B 0.37, G 0.14, R 0.11 µm; cover
+      densities fast 0.98 / 0.13 / 0.71, slow 1.54 / 2.00 / 1.41.
+  - **Rendered checks** (`scripts/step_wedge_5219.py`, MLX):
+    - wedge, 17 steps × 3 layers at 6 µm/px: χ² = 39.2 / 51 (p = 0.89), typical error
+      0.0002 D. The same renders reject additive clouds, no fog grains and thresholds
+      ±3% (χ² ≥ 1.5e4);
+    - per-layer 48 µm granularity at five exposures (2 µm/px, resolving lattice) vs
+      `model.rms_granularity_at`: χ² = 18.1 / 15 (p = 0.26), mean −1.2%;
+    - per-pixel Status M granularity vs the exact form: −8…+7% (per-pixel spectra are a
+      partial linearisation; see above).
+  - **Renderers:** each layer is rendered as a B&W layer with seed
+    `layer_seed(seed, k)`; `ColourRenderResult.status_m()` gives per-pixel Status M.
+    MLX template `COVER = 1` keeps one coverage bit mask per sublayer and averages
+    Π τ_p^bit over the lattice. MLX matches the reference on fitted-stock layers.
+  - **MLX crystal counts (bug fix):** the per-cell Poisson inverse CDF started from
+    e^−mean in float32, which underflows above mean ≈ 87 (the fitted B and G slow
+    sublayers have ≈ 110–120 crystals per cell). Above mean 50 the kernel now starts
+    7 sd below the mean with a Stirling-form pmf. 5222 (small means) is unchanged.
+  - **Lattice pitch for colour (finding):** the 0.2 µm default doesn't resolve the
+    fitted 5219's smallest dye clouds (0.27–0.35 µm across). It inflates 48 µm
+    granularity by 12–14% in G and R; means stay unbiased.
+    `render_colour.resolving_lattice_um(stock)` = half the smallest median cloud radius
+    (0.068 µm) agrees with the analytic value within ~2%. The default stays 0.2 µm, so
+    5222 is unchanged. Full-frame colour renders (Steps 14–15) need a finer pitch than
+    the 32 × 32 lattice cap allows at 4.46 µm/px (L ≈ 66), or the preview's exact
+    covariance.
+  - **MTF:** per-layer `spread.fit_mtf` on Kodak's R/G/B curves (`scripts/mtf_5219.py` →
+    `data/vision3_5219/mtf_fit.json`, `docs/images/mtf_5219.png`). Channel MTF is used
+    as layer MTF (Status M Jacobian diagonal 0.85–0.90). Fit RMS / worst: B 1.1 / 4.2%,
+    G 1.9 / 4.2%, R 1.9 / 4.1% over 2.5–80 c/mm; R is the sharpest (scatter σ 1.1 /
+    5.2 µm). Adjacency is weaker than Double-X's (gain 0.07–0.16, σ 27–56 µm).
+    Rendered sine waves (MLX, 0.5 µm/px, log E −1.6, three seeds) match the fit within
+    about 1–3% at 2.5–80 c/mm; B is noisier (its large clouds), 13.0 ± 2.0 vs 16.1% at
+    80 c/mm.

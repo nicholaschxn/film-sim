@@ -5,8 +5,8 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 11,
-> the colour tone model (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 12,
+> the three-layer grain renderer (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -25,7 +25,10 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   Kodak's daylight speed (EI 320 behind a No. 85 filter) is predicted from its
 >   tungsten speed within 0.1 stop (Step 10);
 > - each colour layer's grains form dyes; the R/G/B densities computed from Kodak's dye
->   spectra match all three characteristic curves within 0.007 D (Step 11).
+>   spectra match all three characteristic curves (Step 11);
+> - the colour grain is rendered dye cloud by dye cloud on the GPU; it matches Kodak's
+>   curves within 0.022 D, its R/G/B granularity within 3–6% RMS, and its MTF
+>   (Step 12).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -199,7 +202,7 @@ weighted by each layer's sensitivity from Kodak's datasheet (A).
 
 ### Colour: from grains to dyes
 
-![VISION3 500T: three layers fitted jointly to Kodak's curves, and the midscale neutral spectrum](docs/images/step11_colour_tone.png)
+![VISION3 500T: three layers fitted jointly to Kodak's curves and granularity, and the midscale neutral spectrum](docs/images/step12_colour_stock.png)
 
 Each colour layer uses the same grain model as the black-and-white film. A developed
 grain forms a cloud of dye instead of silver: yellow in the blue-sensitive layer,
@@ -210,12 +213,38 @@ using Kodak's measured dye curves.
 The R/G/B densities are not assumed. They are computed from that spectrum with ISO
 Status M, the densitometer response Kodak measures with, from the public ANSI copy of
 ISO 5-3. Each dye also absorbs outside its own band (magenta takes some blue, cyan some
-green), so all three layers are fitted together.
-- **Curves (A, B).** All three characteristic curves match within 0.007 density, from
+green), so all three layers are fitted together, to the curves and to the grain at once.
+- **Curves (A, B).** All three characteristic curves match within 0.022 density, from
   base to the top of Kodak's graph. The target was 0.05.
-- **Spectrum (C).** At mid-scale the model's full spectrum matches Kodak's published
-  midscale neutral within 0.014 density RMS, close to the best any mix of these three
+- **Grain (C).** Kodak's colour granularity rises through the toe and then *falls* as
+  the film gets denser. Dye clouds that simply pile up can't do that: their noise only
+  grows with density. Real colour couplers run out where clouds overlap, so each layer
+  is modelled as two sublayers (fast/coarse and slow/fine) whose clouds cover the film
+  rather than stack. A few fast crystals develop without exposure (fog), which gives the
+  grain Kodak shows at D-min. The three channels match Kodak's granularity within
+  3–6% RMS. The model computes the grain the way a densitometer sees it: through the
+  Status M filters, point by point, rather than by a linear approximation that
+  overstates dense dye clouds by up to 12%.
+- **Spectrum (D).** At mid-scale the model's full spectrum matches Kodak's published
+  midscale neutral within 0.013 density RMS, close to the best any mix of these three
   dyes can reach (0.010).
+
+### Colour: three-layer grain renderer
+
+![MTF of the three 5219 layers: datasheet, fitted spread and rendered sine waves](docs/images/mtf_5219.png)
+
+Both renderers (NumPy and GPU) draw each colour layer's dye clouds crystal by crystal,
+with the same hashed grains, and the GPU matches the reference pixel for pixel.
+- **Step wedge.** Rendered patches across the whole curve match the analytic dye
+  densities: χ² = 39 for 51 patches. The same renders reject stacking dye clouds, no fog
+  grains and thresholds 3% off.
+- **Grain.** Rendered granularity matches the analytic model, which was fitted to
+  Kodak, within its 2% noise. The dye clouds are tiny (0.28 µm across in the red
+  layer), so the renderer has to sample 3× finer than for the black-and-white film to
+  get it right.
+- **Sharpness.** Each layer has its own scattering and adjacency, fitted to Kodak's
+  R/G/B MTF curves within 2% RMS (red is the sharpest). Rendered sine waves land on the
+  curves (white points).
 
 ## Setup
 
