@@ -11,6 +11,7 @@ printed on VISION 2383.
     python develop.py raw/photo.dng --stock 5219 --bin 2 --jpeg        # every crystal (slow: ~30 min full size)
     python develop.py raw/photo.dng --stock 5219 --print-points 0,-2,1 # printer-light trims B,G,R (+ = darker)
     python develop.py raw/photo.dng --stock 5219 --interlayer kodak --no-remjet --scan
+    python develop.py raw/photo.dng --stock 5219 --preview --grade --jpeg  # scan + automatic lab grade
 
 See filmsim/pipeline.py (5222) and filmsim/pipeline_colour.py (5219) for the exposure
 anchor, the scan curve and the print.
@@ -67,6 +68,9 @@ def main(argv=None):
     colour = ap.add_argument_group("5219 options")
     colour.add_argument("--no-grain", action="store_true", help="mean dye amounts instead of rendered grain")
     colour.add_argument("--scan", action="store_true", help="simple scan of the negative instead of a 2383 print")
+    colour.add_argument("--grade", type=float, nargs="?", const=0.5, default=None, metavar="STRENGTH",
+                        help="scan with an automatic lab-scanner grade: levels from the photo, then an S-curve "
+                             "of this strength (0..1, default 0.5); implies --scan")
     colour.add_argument("--print-points", type=_points, default=(0.0, 0.0, 0.0),
                         help="printer-light trims, one number or B,G,R (+ = more light = darker; 1 point = 0.025 log E)")
     colour.add_argument("--one-light", action="store_true",
@@ -100,7 +104,9 @@ def _develop_5219(args):
 
     binning = args.bin if args.bin is not None else (4 if args.preview else 1)
     grain = not (args.no_grain or args.preview)
-    tag = "_5219" + ("_scan" if args.scan else "") + ("" if grain else "_nograin")
+    if args.grade is not None:
+        args.scan = True
+    tag = "_5219" + ("_graded" if args.grade is not None else "_scan" if args.scan else "") + ("" if grain else "_nograin")
     out = args.output or Path("out") / f"{args.raw.stem}{tag}.tif"
     jpeg = None
     if args.jpeg:
@@ -111,7 +117,7 @@ def _develop_5219(args):
     return pipeline_colour.develop(img, out, process=process, ei=args.ei or pipeline_colour.EI, ev=args.ev,
                                    seed=args.seed, binning=binning, crop=args.crop, film_long_edge_mm=args.film_mm,
                                    output="scan" if args.scan else "print", print_points=args.print_points,
-                                   timing="3200k" if args.one_light else "scene",
+                                   timing="3200k" if args.one_light else "scene", grade=args.grade,
                                    grain=grain, filter_name=args.filter, jpeg_path=jpeg)
 
 

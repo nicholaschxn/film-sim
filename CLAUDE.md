@@ -635,6 +635,14 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
   - **Scan (`--scan`):** each Status M channel goes through a Step 6 `ScanCurve` (γ = the
     channel slope over ±0.5 log E around grey), grey-balanced like the print. Film
     channels are used as sRGB channels.
+  - **Automatic grade (`--grade [strength]`, implies `--scan`):** `pipeline_colour.Grade`
+    models the scanner operator, not the film (a Frontier/Noritsu-style auto grade). It
+    sets levels from the frame's luma percentiles 0.1 / 99.9 (one subsampled grain-free
+    scan of the whole frame, so crops match), applied identically to every channel, with
+    the stretch capped at 2.5×. Then (1−k)·x + k·smoothstep(x), with k 0.5 by default.
+    The scan's Status M goes through a 49³ lookup table (error 1e-4 D); per-pixel spectra
+    made scans about 2× slower than prints. A no-grain preview takes 10–19 s per 12 MP
+    ProRAW.
   - **Pipeline:** strips carry real neighbours: effects margin (spreads + interlayer)
     plus crystal reach. Halation (kernel ~3 mm) is computed once over the whole frame on
     a ~20 µm grid (block means; bilinear back, light only), skipping the ≤ 7 µm scatter

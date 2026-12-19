@@ -161,3 +161,44 @@ def test_scan_output_puts_grey_at_18_percent(tmp_path):
     out = tifffile.imread(tmp_path / "s.tif") / 65535.0
     lin = np.where(out <= 0.04045, out / 12.92, ((out + 0.055) / 1.055) ** 2.4)
     np.testing.assert_allclose(lin.mean(axis=(0, 1)), 0.18, atol=0.005)
+
+
+# --------------------------------------------------------------------------- automatic grade
+
+
+def test_grade_curve():
+    g = pc.Grade(0.1, 0.8, strength=0.5)
+    x = np.linspace(0, 1, 201)
+    y = g.apply(x)
+    assert y[0] == 0.0 and y[-1] == 1.0
+    assert np.all(np.diff(y) >= 0)
+    np.testing.assert_allclose(g.apply(np.array([0.1, 0.45, 0.8])), [0.0, 0.5, 1.0], atol=1e-12)
+    np.testing.assert_allclose(pc.Grade(0.0, 1.0, 0.0).apply(x), x)  # strength 0 = levels only
+
+
+def test_auto_grade_levels_and_gain_cap():
+    proc = pc.make_process()
+    curves = pc.scan_curves(proc)
+    hm = pc.pipeline.metered_exposure(pc.EI)
+    rng = np.random.default_rng(2)
+    H = hm * 2.0 ** rng.uniform(-6, 4, size=(64, 64, 1)) * np.ones(3)
+    g = pc.auto_grade(H, proc, curves)
+    enc = pc.p23.srgb_encode(pc.scan_image(proc.mean_dye_amounts(H), curves)) @ pc.LUMA
+    lo, hi = np.percentile(enc, [pc.GRADE_BLACK_PCT, pc.GRADE_WHITE_PCT])
+    assert g.black == pytest.approx(lo) and g.white == pytest.approx(hi)
+    flat = pc.auto_grade(np.full((32, 32, 3), hm), proc, curves)  # a uniform frame: capped stretch
+    assert flat.white - flat.black == pytest.approx(1.0 / pc.GRADE_MAX_GAIN)
+
+
+def test_graded_crop_matches_full_frame(scene, tmp_path):
+    kw = dict(grain=False, output="scan", grade=0.5, film_long_edge_mm=1.5, strip_rows=32, log=lambda *a: None)
+    rep = pc.develop(scene, tmp_path / "full.tif", **kw)
+    pc.develop(scene, tmp_path / "crop.tif", crop=(30, 20, 64, 50), **kw)
+    import tifffile
+
+    full = tifffile.imread(tmp_path / "full.tif").astype(int)
+    crop = tifffile.imread(tmp_path / "crop.tif").astype(int)
+    assert np.abs(full[20:70, 30:94] - crop).max() <= 1  # levels come from the whole frame
+    assert rep.grade["strength"] == 0.5
+    with pytest.raises(ValueError):
+        pc.develop(scene, tmp_path / "x.tif", grain=False, grade=0.5, log=lambda *a: None)  # print + grade

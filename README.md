@@ -293,7 +293,9 @@ print film, and the print is projected:
 - **Projection.** The print is viewed under a xenon lamp and converted to the display,
   with the print's clear film as white. Projected prints are darker and softer than
   scans: mid-grey lands at 11% of white rather than 18%. `--scan` gives a simple
-  grey-balanced scan of the negative instead.
+  grey-balanced scan of the negative instead. `--grade` adds an automatic lab-scanner
+  grade on top: levels from the photo and a gentle S-curve, the in-between look of
+  stills photographers' VISION3 scans. It models the scanner operator, not the film.
 - **Interlayer.** The middle row adds the interlayer preset: skies and colours come out
   noticeably richer. Whether it should be the default is an open question.
 

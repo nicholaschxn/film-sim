@@ -16,7 +16,8 @@
      from the LAD patch, xenon projection, the print's D-min as white);
    * ``"scan"``: a simple scanner: each Status M channel inverted like Step 6's B&W scan,
      the grey (timed like the print) at 18% in every channel, film channels used directly
-     as sRGB channels.
+     as sRGB channels. ``grade`` adds an automatic lab-scanner grade (``Grade``: levels
+     from the frame, then an S-curve), which models the operator, not the film.
 
 Printer lights ("timing"): by default the print is timed to the scene, as a lab's colour
 timer would: a grey at the meter reading, lit by the scene illuminant (the as-shot CCT) and
@@ -42,6 +43,7 @@ import json
 import math
 import time
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -106,14 +108,62 @@ def scan_curves(process: dc.ColourProcess, ei: float = EI, cct_k: float = layers
             for k in range(3)]
 
 
-def scan_image(neg_dye_amounts: np.ndarray, curves) -> np.ndarray:
+@lru_cache(maxsize=2)
+def _status_m_lut(n: int = p23.LUT_N) -> np.ndarray:
+    """Status M B, G, R on an n³ grid of negative dye amounts over ``print_2383.NEG_RANGE``."""
+    g = np.linspace(*p23.NEG_RANGE, n)
+    c = np.stack(np.meshgrid(g, g, g, indexing="ij"), axis=-1).reshape(-1, 3)
+    return colour.status_m_from_amounts(c).reshape(n, n, n, 3)
+
+
+def scan_image(neg_dye_amounts: np.ndarray, curves, rows_per_chunk: int = 256) -> np.ndarray:
     """Linear sRGB-channel positive (h, w, 3) from negative dye amounts: R from the red
-    density, G from green, B from blue."""
+    density, G from green, B from blue (Status M through a 49³ lookup table)."""
+    lut = _status_m_lut()
     out = np.empty(neg_dye_amounts.shape, np.float32)
-    for r in range(0, out.shape[0], 64):
-        d = colour.status_m_from_amounts(neg_dye_amounts[r:r + 64])
-        out[r:r + 64] = np.stack([curves[k].linear(d[..., k]) for k in (2, 1, 0)], axis=-1)
+    for r in range(0, out.shape[0], rows_per_chunk):
+        d = p23._interp3(lut, p23.NEG_RANGE, neg_dye_amounts[r:r + rows_per_chunk])
+        out[r:r + rows_per_chunk] = np.stack([curves[k].linear(d[..., k]) for k in (2, 1, 0)], axis=-1)
     return out
+
+
+@dataclass(frozen=True)
+class Grade:
+    """An automatic lab-scanner grade, applied to sRGB-encoded scan values (0..1).
+
+    Not physics: it stands in for the scanner operator (a Frontier/Noritsu auto grade, or
+    an inversion tool's automatic conversion). Levels stretch [black, white] to [0, 1]
+    identically in every channel (the colour balance stays the print-style timing), then
+    an S-curve of ``strength`` (0 = levels only, 1 = full smoothstep) adds mid-tone
+    contrast. Deterministic: levels come from the whole frame, so crops match it.
+    """
+
+    black: float
+    white: float
+    strength: float = 0.5
+
+    def apply(self, enc: np.ndarray) -> np.ndarray:
+        x = np.clip((enc - self.black) / (self.white - self.black), 0.0, 1.0)
+        return (1.0 - self.strength) * x + self.strength * x * x * (3.0 - 2.0 * x)
+
+
+GRADE_BLACK_PCT, GRADE_WHITE_PCT = 0.1, 99.9  # luma percentiles taken as black and white
+GRADE_MAX_GAIN = 2.5  # never stretch the encoded range more than this (flat, foggy frames)
+LUMA = np.array([0.2126, 0.7152, 0.0722])
+
+
+def auto_grade(H: np.ndarray, process: dc.ColourProcess, curves, strength: float = 0.5,
+               sample_px: int = 512) -> Grade:
+    """Levels from the frame's own scan: luma percentiles of a subsampled, grain-free scan of
+    the layer exposures H (the effects are skipped; they barely move the extremes)."""
+    step = max(1, max(H.shape[:2]) // sample_px)
+    enc = p23.srgb_encode(scan_image(process.mean_dye_amounts(H[::step, ::step]), curves))
+    luma = enc @ LUMA
+    lo, hi = np.percentile(luma, [GRADE_BLACK_PCT, GRADE_WHITE_PCT])
+    span = max(hi - lo, 1.0 / GRADE_MAX_GAIN)
+    mid = 0.5 * (lo + hi)
+    lo, hi = max(0.0, mid - span / 2), min(1.0, mid + span / 2)
+    return Grade(float(lo), float(hi), float(strength))
 
 
 def _block_mean(a: np.ndarray, f: int) -> np.ndarray:
@@ -166,6 +216,7 @@ class ColourReport:
     halation: dict
     interlayer: dict
     printer: dict | None
+    grade: dict | None
     frac_above_datasheet: float  # pixels with a layer's effective exposure above log E +0.98
     seconds: float
 
@@ -176,9 +227,14 @@ class ColourReport:
 def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float = EI, ev: float = 0.0,
             seed: int = 0, binning: int = 1, crop: tuple[int, int, int, int] | None = None,
             film_long_edge_mm: float = pipeline.FILM_LONG_EDGE_MM, output: str = "print",
-            print_points=(0.0, 0.0, 0.0), timing: str = "scene", grain: bool = True, filter_name: str | None = None,
+            print_points=(0.0, 0.0, 0.0), timing: str = "scene", grade: float | None = None,
+            grain: bool = True, filter_name: str | None = None,
             jpeg_path=None, strip_rows: int = 256, log=print) -> ColourReport:
-    """Develop ``img`` on 5219, print it on 2383 (or scan it) and write a 16-bit RGB TIFF."""
+    """Develop ``img`` on 5219, print it on 2383 (or scan it) and write a 16-bit RGB TIFF.
+
+    grade: with ``output="scan"``, an automatic lab-scanner grade of this S-curve strength
+    (0..1; see ``Grade``), or None for the plain scan.
+    """
     import tifffile
 
     t0 = time.perf_counter()
@@ -220,6 +276,12 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
             f"B/G/R {pts[0]:+.0f} / {pts[1]:+.0f} / {pts[2]:+.0f} points from the LAD lights")
     else:
         curves = scan_curves(process, ei, info["cct_k"], filter_name) if timing == "scene" else scan_curves(process, ei)
+    graded = None
+    if grade is not None:
+        if output != "scan":
+            raise ValueError("grade applies to the scan output")
+        graded = auto_grade(H, process, curves, grade)
+        log(f"  grade: levels {graded.black:.3f}–{graded.white:.3f} (sRGB), S-curve {graded.strength:g}")
 
     out = np.empty((h, w, 3), np.uint16)
     n_above = 0
@@ -242,7 +304,10 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
         else:
             dyes = process.mean_dye_amounts(core)
         lin = p23.print_image(dyes, printer) if printer else scan_image(dyes, curves)
-        out[r0:r1] = np.round(p23.srgb_encode(lin) * 65535.0).astype(np.uint16)
+        enc = p23.srgb_encode(lin)
+        if graded:
+            enc = graded.apply(enc)
+        out[r0:r1] = np.round(enc * 65535.0).astype(np.uint16)
         log(f"  rows {r1}/{h}  ({time.perf_counter() - t0:.0f} s)")
 
     report = ColourReport(
@@ -255,6 +320,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
                      print_points=list(map(float, np.broadcast_to(print_points, 3))),
                      points_from_lad=points_from_lad(printer, process, ei).tolist())
         if printer else None,
+        grade=asdict(graded) if graded else None,
         frac_above_datasheet=n_above / (h * w), seconds=time.perf_counter() - t0)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
