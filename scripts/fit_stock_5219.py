@@ -1,13 +1,13 @@
-"""Step 11: fit the colour tone model to the VISION3 500T 5219 characteristic curves.
+"""Steps 11-12: fit the VISION3 500T 5219 colour stock to Kodak's curves and granularity.
 
-Writes:
-  data/vision3_5219/tone_fit.json          fitted parameters, priors, errors, checks, sources
-  docs/images/step11_colour_tone.png       curves, errors, and the midscale neutral spectrum
+Fits tone and grain together (``fit_colour.fit_stock``, three stages, about an hour) and writes:
+  data/vision3_5219/stock_fit.json         fitted parameters, priors, errors, checks, sources
+  docs/images/step12_colour_stock.png      curves, errors, granularity, midscale neutral
 
-Checks printed: Status M R/G/B errors (target 0.05 D, toe to shoulder), the midscale
-neutral spectrum against the datasheet's, and D-min.
+Checks printed: Status M R/G/B density errors (target 0.05 D, toe to shoulder),
+granularity against Kodak's curves (target ~10%), the midscale neutral spectrum, D-min.
 
-Usage: python scripts/fit_tone_5219.py
+Usage: python scripts/fit_stock_5219.py
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.ticker  # noqa: F401
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
@@ -26,10 +27,11 @@ sys.path.insert(0, str(REPO))
 from filmsim import colour, densitometry, fit_colour  # noqa: E402
 
 TARGET = 0.05  # PLAN.md Step 11 provisional target
+GRAIN_TARGET = 0.10  # PLAN.md Step 12: granularity within ~10%
 COLOURS = {"B": "#257de0", "G": "#00b894", "R": "#f47230"}  # validated default slots 1-3
 TEXT, TEXT2, GRID, DATA = "#191919", "#666666", "#e6e6e6", "#b8b8b8"
-OUT_JSON = REPO / "data" / "vision3_5219" / "tone_fit.json"
-OUT_PNG = REPO / "docs" / "images" / "step11_colour_tone.png"
+OUT_JSON = REPO / "data" / "vision3_5219" / "stock_fit.json"
+OUT_PNG = REPO / "docs" / "images" / "step12_colour_stock.png"
 
 
 def style(ax, title):
@@ -43,9 +45,10 @@ def style(ax, title):
     ax.tick_params(colors=TEXT2, labelsize=9)
 
 
-def figure(res, curves, mid):
+def figure(res, curves, mid, grain):
     stock = res.stock
-    fig, axs = plt.subplots(1, 3, figsize=(15.5, 4.6), gridspec_kw=dict(width_ratios=[1.15, 1.0, 1.15]))
+    fig, axs = plt.subplots(2, 2, figsize=(12.5, 9.0))
+    axs = axs.ravel()
     le = np.linspace(-4.0, 1.0, 251)
     model = colour.neutral_status_m(le, stock, 64)
 
@@ -80,13 +83,29 @@ def figure(res, curves, mid):
     style(ax, "B  Fit error")
 
     ax = axs[2]
+    le_k, kodak = grain
+    lf = np.linspace(le_k[0], le_k[-1], 97)
+    gm = fit_colour.predict_grain(stock, lf, res.config, 48, 4001)
+    for j, ch in enumerate(colour.LAYERS):
+        ax.plot(le_k, 1000 * kodak[ch], color=COLOURS[ch], lw=6, alpha=0.25, solid_capstyle="round")
+        ax.plot(lf, 1000 * gm[:, j], color=COLOURS[ch], lw=2,
+                label=f"{ch}: RMS {100 * res.grain_rms_rel_error[ch]:.0f}%, worst {100 * res.grain_max_rel_error[ch]:.0f}%")
+    ax.set_yscale("log")
+    ax.set_yticks([5, 7, 10, 15, 20, 30], ["5", "7", "10", "15", "20", "30"])
+    ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    ax.legend(loc="upper right", frameon=False, fontsize=9)
+    ax.set_xlabel("log₁₀ exposure (lux-s, 3200 K)", color=TEXT2)
+    ax.set_ylabel("diffuse RMS granularity (1000 σ_D, 48 µm)", color=TEXT2)
+    style(ax, "C  Granularity: datasheet (wide, pale) and model")
+
+    ax = axs[3]
     wl = colour.WL
     amounts = np.array(mid["dye_amounts"])
     ax.plot(wl, colour.dye_curve("midscale_neutral"), color=DATA, lw=6, solid_capstyle="round")
     ax.plot(wl, colour.spectral_density(amounts), color=TEXT, lw=2)
     ax.plot([], [], color=DATA, lw=6, label="datasheet midscale neutral")
     ax.plot([], [], color=TEXT, lw=2, label=f"model at log E {mid['log_exposure']:.2f} =")
-    ax.plot(wl, colour.dmin_spectrum(), color=TEXT2, lw=1.3, ls="--", label="   D-min (base + mask)")
+    ax.plot(wl, colour.dmin_spectrum(), color=TEXT2, lw=1.3, ls="--", label="   D-min (base + mask + fog)")
     for j, (ch, dye) in enumerate(zip(colour.LAYERS, colour.DYES)):
         ax.plot(wl, amounts[j] * colour.dye_curve(dye), color=COLOURS[ch], lw=1.4,
                 label=f"   + {amounts[j]:.2f} × {dye} dye ({ch} layer)")
@@ -95,7 +114,7 @@ def figure(res, curves, mid):
     ax.set_ylim(-0.05, 2.25)
     ax.set_xlabel("wavelength (nm)", color=TEXT2)
     ax.set_ylabel("spectral density", color=TEXT2)
-    style(ax, f"C  Midscale neutral: RMS error {mid['rms_error']:.3f}")
+    style(ax, f"D  Midscale neutral: RMS error {mid['rms_error']:.3f}")
 
     fig.tight_layout()
     OUT_PNG.parent.mkdir(parents=True, exist_ok=True)
@@ -104,9 +123,21 @@ def figure(res, curves, mid):
 
 
 def main():
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--from-json", action="store_true", help="redo checks and figure from the stored fit")
+    args = ap.parse_args()
     cfg = fit_colour.ColourFitConfig()
-    res = fit_colour.fit(cfg)
+    if args.from_json:
+        doc = json.loads(OUT_JSON.read_text())
+        res = fit_colour.evaluate(np.array(list(doc["parameter_vector"].values())), cfg,
+                                  grain=fit_colour.load_grain(cfg))
+    else:
+        res = fit_colour.fit_stock(cfg, verbose=1)
     curves = fit_colour.load_curves(cfg)
+    grain = fit_colour.load_grain(cfg)
     stock = res.stock
     mid = colour.midscale_check(stock)
     dmin_curves = {ch: float(curves[ch][1][0]) for ch in colour.LAYERS}
@@ -117,16 +148,22 @@ def main():
         "midscale_neutral": mid,
         "d_min": {"curves": dmin_curves, "model_at_first_point": dmin_model,
                   "status_m_of_dmin_spectrum": dmin_spectrum},
+        "target_granularity_rel_error": GRAIN_TARGET,
+        "granularity_log_exposure_offset": fit_colour.grain_offset(cfg),
         "fog_dye_amounts": {ch: s.developments[0].base_fog_density for ch, s in zip(colour.LAYERS, stock.layers)},
+        "fog_grain_dye_amounts": dict(zip(colour.LAYERS, map(float, stock.fog_grain_amounts()))),
         "max_dye_amounts": dict(zip(colour.LAYERS, map(float, stock.max_dye_amounts()))),
     }
     fit_colour.to_json(res, OUT_JSON, checks)
-    figure(res, curves, mid)
+    figure(res, curves, mid, grain)
 
     print(f"fit: {res.nfev} evaluations")
     print("1. Status M curves, max |model - datasheet| (target 0.05):")
     for ch in colour.LAYERS:
         print(f"   {ch}: max {res.max_abs_error[ch]:.4f}, rms {res.rms_error[ch]:.4f}")
+    print(f"   granularity vs Kodak (target ~10%), log E = log rel. E {checks['granularity_log_exposure_offset']:+.3f}:")
+    for ch in colour.LAYERS:
+        print(f"   {ch}: rms {100 * res.grain_rms_rel_error[ch]:.1f}%, worst {100 * res.grain_max_rel_error[ch]:.1f}%")
     print(f"2. midscale neutral: log E {mid['log_exposure']:.3f}; dye amounts "
           f"{np.round(mid['dye_amounts'], 3)} (best fit to the curve {np.round(mid['best_dye_amounts'], 3)})")
     print(f"   spectral error {mid['band_nm'][0]:.0f}-{mid['band_nm'][1]:.0f} nm: rms {mid['rms_error']:.4f}, "
@@ -134,7 +171,8 @@ def main():
     print("3. D-min: curves", {k: round(v, 3) for k, v in dmin_curves.items()},
           "model", {k: round(v, 3) for k, v in dmin_model.items()},
           "D-min spectrum alone", {k: round(v, 3) for k, v in dmin_spectrum.items()})
-    print("   fog dye amounts", {k: round(v, 4) for k, v in checks["fog_dye_amounts"].items()},
+    print("   fog grain dye", {k: round(v, 3) for k, v in checks["fog_grain_dye_amounts"].items()},
+          " extra fog density", {k: round(v, 4) for k, v in checks["fog_dye_amounts"].items()},
           " ceilings", {k: round(v, 3) for k, v in checks["max_dye_amounts"].items()})
     print("wrote", OUT_JSON.relative_to(REPO), "and", OUT_PNG.relative_to(REPO))
 

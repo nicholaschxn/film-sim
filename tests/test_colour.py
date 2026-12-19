@@ -1,4 +1,4 @@
-"""Step 11 checkpoint: the colour tone model of VISION3 500T 5219, with Status M from dye spectra."""
+"""Steps 11-12 checkpoints: the VISION3 500T 5219 colour stock (tone, Status M from dye spectra, grain)."""
 
 import json
 
@@ -8,8 +8,9 @@ import pytest
 from filmsim import colour, densitometry, fit_colour
 from filmsim.datasheet import DATA_DIR, load_csv, source_notes
 
-FIT_JSON = DATA_DIR / "vision3_5219/tone_fit.json"
+FIT_JSON = DATA_DIR / "vision3_5219/stock_fit.json"
 TARGET = 0.05  # PLAN.md Step 11 provisional target
+GRAIN_TARGET = 0.10  # PLAN.md Step 12: granularity within ~10%
 
 
 @pytest.fixture(scope="module")
@@ -99,9 +100,13 @@ def test_d_min_matches_the_curves(stock):
 
 def test_fitted_parameters_are_physical(stock):
     for s in stock.layers:
-        assert s.developments[0].base_fog_density >= 0  # fog dye
-        assert s.developments[0].developed_radius_ratio >= 1  # dye cloud at least the crystal size
+        dev = s.developments[0]
+        assert dev.base_fog_density >= 0  # fog dye
+        assert dev.developed_radius_ratio >= 1  # dye cloud at least the crystal size
         assert all(p.density > 0 and 0 < p.quantum_efficiency <= 1 for p in s.populations)
+        assert all(0 <= f <= 0.3 for f in dev.fog_fraction)
+        assert all(d > 0 for d in dev.coverage_density)
+        assert s.populations[0].radius_median > s.populations[1].radius_median  # fast sublayer: larger clouds
     # every layer's ceiling lies above its dye amount at the graph's last point
     assert np.all(stock.max_dye_amounts() > stock.dye_amounts(np.full(3, 1.0)))
 
@@ -109,13 +114,52 @@ def test_fitted_parameters_are_physical(stock):
 def test_json_records_its_source():
     doc = json.loads(FIT_JSON.read_text())
     assert "H-1-5219" in doc["source"] and "ISO 5-3" in doc["source"]
-    assert doc["fitted_to"] == "vision3_5219/characteristic_curves.csv"
+    assert doc["fitted_to"] == ["vision3_5219/characteristic_curves.csv", "vision3_5219/rms_granularity.csv"]
     assert "3200 K-equivalent" in doc["log_exposure_units"]
 
 
-def test_refit_reproduces_stored_parameters():
-    """Guards against the code and tone_fit.json drifting apart (~16 s)."""
+def test_parameter_vector_reproduces_the_stored_stock(stock):
+    """Guards against the code and stock_fit.json drifting apart. (A full refit,
+    ``scripts/fit_stock_5219.py``, takes about 8 minutes.)"""
     doc = json.loads(FIT_JSON.read_text())
-    res = fit_colour.fit()
-    assert list(doc["parameter_vector"]) == fit_colour.parameter_names(res.config)
-    np.testing.assert_allclose(res.x, list(doc["parameter_vector"].values()), atol=1e-3)
+    cfg = fit_colour.ColourFitConfig()
+    assert list(doc["parameter_vector"]) == fit_colour.parameter_names(cfg)
+    assert fit_colour.unpack(np.array(list(doc["parameter_vector"].values())), cfg) == stock
+
+
+def test_granularity_within_target(stock):
+    """Status M granularity against Kodak's curves (48 µm aperture)."""
+    cfg = fit_colour.ColourFitConfig()
+    le, kodak = fit_colour.load_grain(cfg)
+    g = fit_colour.predict_grain(stock, le, cfg)
+    for j, ch in enumerate(colour.LAYERS):
+        rel = g[:, j] / kodak[ch] - 1.0
+        assert np.sqrt(np.mean(rel**2)) < GRAIN_TARGET, ch
+        assert np.max(np.abs(rel)) < 2 * GRAIN_TARGET, ch
+
+
+def test_granularity_offset_aligns_the_density_curves():
+    """Kodak's granularity axis is relative; one offset places it on log E for all channels."""
+    assert fit_colour.grain_offset(fit_colour.ColourFitConfig()) == pytest.approx(-3.84, abs=0.03)
+
+
+def test_channel_granularity_is_the_jacobian_form_for_thin_dye(stock):
+    """With faint dye clouds the exact point-level form reduces to linearised Status M."""
+    import dataclasses
+
+    def thin(layer):
+        dev = layer.developments[0]
+        return dataclasses.replace(layer, developments=(dataclasses.replace(
+            dev, coverage_density=tuple(0.01 * c for c in dev.coverage_density)),))
+
+    st = dataclasses.replace(stock, layers=tuple(thin(s) for s in stock.layers))
+    for le in (-2.3, -0.8):
+        lin = colour.channel_granularity_linear(le, st)
+        np.testing.assert_allclose(colour.channel_granularity(le, st, n_d=401, step_nm=2.0), lin, rtol=0.01)
+
+
+def test_channel_granularity_is_below_the_jacobian_form_for_dense_dye(stock):
+    """Dense clouds: a covered point is no small perturbation, and the linearisation
+    overstates the grain at high density (Step 12)."""
+    lin = colour.channel_granularity_linear(0.0, stock)
+    assert np.all(colour.channel_granularity(0.0, stock) < 0.97 * lin)

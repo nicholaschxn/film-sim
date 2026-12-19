@@ -35,6 +35,8 @@ import numpy as np
 
 from . import datasheet, densitometry, model
 
+LN10 = np.log(10.0)
+
 STOCK_DIR = datasheet.DATA_DIR / "vision3_5219"
 LAYERS = ("B", "G", "R")  # blue-, green-, red-sensitive
 DYES = ("yellow", "magenta", "cyan")  # the dye each layer forms
@@ -79,15 +81,27 @@ class ColourStock:
     time_min: float = PROCESS_TIME_MIN
     notes: dict = field(default_factory=dict, compare=False, hash=False)
 
-    def dye_amounts(self, log_exposure, n_quad: int = 48) -> np.ndarray:
-        """c_k for log10 layer exposures (..., 3) (3200 K-equivalent lux-s); returns (..., 3)."""
+    def layer_amounts(self, log_exposure, n_quad: int = 48) -> np.ndarray:
+        """Each layer's total dye amount (``model.density``, fog included) for log10 layer
+        exposures (..., 3) in 3200 K-equivalent lux-s; returns (..., 3)."""
         le = np.asarray(log_exposure, float)
         return np.stack([np.reshape(model.density(le[..., k], s, self.time_min, n_quad), le.shape[:-1])
                          for k, s in enumerate(self.layers)], axis=-1)
 
+    def fog_grain_amounts(self, n_quad: int = 48) -> np.ndarray:
+        """Dye amounts of the fog grains alone (unexposed film). Kodak's D-min spectrum already
+        contains their dye, so ``dye_amounts`` subtracts them."""
+        return np.array([float(np.reshape(model.net_density(np.array(-20.0), s, self.time_min, n_quad), -1)[0])
+                         for s in self.layers])
+
+    def dye_amounts(self, log_exposure, n_quad: int = 48) -> np.ndarray:
+        """c_k: dye amounts on top of the datasheet's D-min spectrum, for log10 layer exposures
+        (..., 3) in 3200 K-equivalent lux-s; returns (..., 3)."""
+        return self.layer_amounts(log_exposure, n_quad) - self.fog_grain_amounts(n_quad)
+
     def max_dye_amounts(self) -> np.ndarray:
-        """Dye amounts when every crystal has developed (each layer's Boolean ceiling)."""
-        return np.array([model.max_density(s, self.time_min) for s in self.layers])
+        """Dye amounts when every crystal has developed (each layer's ceiling)."""
+        return np.array([model.max_density(s, self.time_min) for s in self.layers]) - self.fog_grain_amounts()
 
 
 def spectral_density(dye_amounts, wavelength_nm=WL) -> np.ndarray:
@@ -98,6 +112,85 @@ def spectral_density(dye_amounts, wavelength_nm=WL) -> np.ndarray:
 def status_m_from_amounts(dye_amounts, wavelength_nm=WL) -> np.ndarray:
     """Status M B, G, R densities of the film with these dye amounts."""
     return densitometry.status_m(spectral_density(dye_amounts, wavelength_nm), wavelength_nm)
+
+
+def status_m_jacobian(dye_amounts, wavelength_nm=WL) -> np.ndarray:
+    """d(Status M B, G, R) / d(c_B, c_G, c_R) at the given dye amounts, shape (3 channels, 3 layers)."""
+    p = densitometry.status_m_products(wavelength_nm) * 10.0 ** -spectral_density(dye_amounts, wavelength_nm)
+    return (p / p.sum(axis=1, keepdims=True)) @ dye_spectra(wavelength_nm).T
+
+
+def layer_granularity(log_exposure, stock: ColourStock, aperture_diameter_um: float = 48.0,
+                      n_quad: int = 24, n_d: int = 801) -> np.ndarray:
+    """RMS fluctuation of each layer's dye amount through a circular aperture, shape (3,)."""
+    return np.array([model.rms_granularity_at(float(le), s, stock.time_min, aperture_diameter_um, n_quad, n_d)
+                     for le, s in zip(np.broadcast_to(log_exposure, (3,)), stock.layers)])
+
+
+def channel_granularity_linear(log_exposure, stock: ColourStock, aperture_diameter_um: float = 48.0,
+                               n_quad: int = 24, n_d: int = 801) -> np.ndarray:
+    """Linearised Status M granularity: σ_ch² = Σ_k J_ch,k² σ_k², with J the Status M
+    Jacobian and σ_k each layer's fluctuation. Exact only for thin dye; it overstates
+    dense coverage sublayers (see ``channel_granularity``). Fast: a fitting stage."""
+    le = float(log_exposure)
+    j = status_m_jacobian(stock.dye_amounts(np.full(3, le)))
+    return np.sqrt((j**2) @ (layer_granularity(le, stock, aperture_diameter_um, n_quad, n_d) ** 2))
+
+
+def channel_granularity(log_exposure, stock: ColourStock, aperture_diameter_um: float = 48.0,
+                        n_quad: int = 24, n_d: int = 201, step_nm: float = 5.0) -> np.ndarray:
+    """Status M B, G, R RMS granularity σ_D of a neutral exposure (Kodak's quantity / 1000).
+
+    Exact for coverage sublayers, at the level of points: a densitometer averages the
+    spectral transmittance over its aperture, and at a point each sublayer is either
+    covered (its dye at density D_p a_k(λ)) or not. With w(λ) the Status M weights and
+    C(λ) the transmittance of D-min and fog dye,
+
+        T_ch(x) = Σ_λ w C Π_kp f_kp(λ)^b_kp(x),   f = 10^(−D_p a_k(λ)),  b ∈ {0, 1},
+
+    and as sublayers are independent, E[T_ch(x) T_ch(x + d)] = Σ_λλ' w w' C C' Π_kp
+    (P00 + P01 (f + f') + P11 f f'), with P00 = e^(−2m + μ(d)) (both points uncovered),
+    P01 = e^−m − P00 and P11 = 1 − 2e^−m + P00 (``model.coverage_terms``). The covariance is
+    integrated over the aperture's set covariance and σ_D = σ_T / (T ln 10).
+
+    Linearising instead (σ_ch² = Σ_k J² σ_k², J the Status M Jacobian) overstates the
+    granularity by up to ~12% at high density, because the dye at a covered point is far
+    from a small perturbation. A render with point-sized pixels agrees with this exact
+    form (Step 12). ``n_d`` points per sublayer sample its covariance range; ``step_nm``
+    is the wavelength step (5 nm: within 0.3% of 1 nm).
+    """
+    le = float(log_exposure)
+    wl = np.arange(WL[0], WL[-1] + 1e-9, step_nm)
+    prod = densitometry.status_m_products(wl)
+    prod = prod / prod.sum(axis=1, keepdims=True)
+    a = dye_spectra(wl)
+    fog = np.array([s.development(stock.time_min).base_fog_density for s in stock.layers])
+    base = 10.0 ** -(dmin_spectrum(wl) + (fog - stock.fog_grain_amounts()) @ a)
+    # one distance grid for all sublayers: each contributes n_d points over its own range
+    reach = [2 * s.development(stock.time_min).developed_radius_ratio * p.radius_median * np.exp(6.0 * p.radius_sigma)
+             for s in stock.layers for p in s.populations]
+    d = np.unique(np.concatenate([np.linspace(0.0, r, n_d) for r in reach]))
+    terms = [(k, stock.layers[k].development(stock.time_min).coverage_density[p], m, mu)
+             for k in range(3)
+             for p, (m, mu) in enumerate(model.coverage_terms(d, le, stock.layers[k], stock.time_min, n_quad))]
+    ar = 0.5 * aperture_diameter_um
+    g_ap = model.disc_overlap_area(d, ar) * 2 * np.pi * d / (np.pi * ar * ar) ** 2
+    out = np.empty(3)
+    for c in range(3):
+        sel = prod[c] > 1e-4 * prod[c].max()
+        v = prod[c, sel] * base[sel]
+        mean = np.ones(sel.sum())
+        second = np.ones((d.size, sel.sum(), sel.sum()))
+        for k, dens, m, mu in terms:
+            f = 10.0 ** (-dens * a[k, sel])
+            e = np.exp(-m)
+            mean *= e + (1.0 - e) * f
+            p00 = np.exp(mu - 2.0 * m)[:, None, None]
+            second *= p00 + (e - p00) * (f[:, None] + f[None, :]) + (1.0 - 2.0 * e + p00) * np.outer(f, f)
+        T = v @ mean
+        cov = np.einsum("i,j,dij->d", v, v, second) - T * T
+        out[c] = np.sqrt(max(np.trapezoid(cov * g_ap, d), 0.0)) / (T * LN10)
+    return out
 
 
 def status_m_density(log_exposure, stock: ColourStock, n_quad: int = 48) -> np.ndarray:
