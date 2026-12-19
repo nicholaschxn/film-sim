@@ -96,3 +96,68 @@ def test_fitted_stock_reproduces_kodak_granularity():
     stock = fit.from_json(pipeline.TONE_FIT_JSON)
     g = 1000 * model.rms_granularity(stock, 6.5)
     assert g == pytest.approx(pipeline.datasheet_value("diffuse_rms_granularity"), rel=0.01)
+
+
+# --------------------------------------------------------------------------- colour sublayers (Step 12)
+
+
+def _with_dev(stock, **changes):
+    import dataclasses
+
+    return dataclasses.replace(stock, developments=tuple(dataclasses.replace(d, **changes)
+                                                         for d in stock.developments))
+
+
+@pytest.fixture(scope="module")
+def bw():
+    from filmsim import fit, pipeline
+
+    return fit.from_json(pipeline.TONE_FIT_JSON)
+
+
+def test_dense_coverage_sublayers_are_opaque_grains(bw):
+    cov = _with_dev(bw, coverage_density=(30.0, 30.0))
+    le = np.linspace(-3, 0, 7)
+    np.testing.assert_allclose(model.density(le, cov, 6.5), model.density(le, bw, 6.5), atol=1e-12)
+    d = np.linspace(0, 1.5, 7)
+    np.testing.assert_allclose(model.transmittance_covariance(d, -1.5, cov, 6.5),
+                               model.transmittance_covariance(d, -1.5, bw, 6.5), atol=1e-15)
+    assert model.max_density(cov, 6.5) == pytest.approx(model.max_density(bw, 6.5))
+
+
+def test_coverage_sublayer_saturates_at_its_cover_density(bw):
+    import dataclasses
+
+    dense = dataclasses.replace(bw, populations=tuple(dataclasses.replace(p, density=20 * p.density)
+                                                      for p in bw.populations))  # enough to cover the film
+    cov = _with_dev(dense, coverage_density=(0.4, 1.1))
+    parts = model.net_density(np.array([3.0]), cov, 6.5, per_population=True)  # very large exposure
+    np.testing.assert_allclose([p[0] for p in parts], [0.4, 1.1], atol=0.02)
+    # saturated sublayers are uniform: granularity falls back towards zero
+    g_peak = max(model.rms_granularity_at(le, cov, 6.5, n_d=801) for le in np.arange(-4.0, 0.01, 0.25))
+    g_hi = model.rms_granularity_at(3.0, cov, 6.5)
+    assert g_hi < 0.2 * g_peak
+
+
+def test_coverage_covariance_at_zero_is_the_point_variance(bw):
+    """At d = 0, Cov = Var of a point's transmittance: Π_p E[T_p²] - Π_p T̄_p²."""
+    cov = _with_dev(bw, coverage_density=(0.4, 1.1))
+    le = -1.5
+    parts = model.net_density(np.array([le]), cov, 6.5, per_population=True)
+    e2, m2 = 1.0, 1.0
+    for p, part in enumerate(parts):
+        tau = 10 ** -[0.4, 1.1][p]
+        t_mean = 10 ** -part[0]
+        q = (1 - t_mean) / (1 - tau)  # covered fraction
+        e2 *= (1 - q) + q * tau**2
+        m2 *= t_mean**2
+    assert model.transmittance_covariance(np.array([0.0]), le, cov, 6.5)[0] == pytest.approx(e2 - m2, rel=1e-9)
+
+
+def test_fog_grains_develop_without_exposure(bw):
+    fog = _with_dev(bw, fog_fraction=(0.02, 0.0))
+    assert model.net_density(np.array([-20.0]), bw, 6.5)[0] == pytest.approx(0.0, abs=1e-12)
+    pop = bw.populations[0]
+    g = bw.development(6.5).developed_radius_ratio
+    expected = 0.02 * pop.density * np.pi * g**2 * pop.radius_median**2 * np.exp(2 * pop.radius_sigma**2) / model.LN10
+    assert model.net_density(np.array([-20.0]), fog, 6.5)[0] == pytest.approx(expected, rel=1e-6)

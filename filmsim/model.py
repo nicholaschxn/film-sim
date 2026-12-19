@@ -77,6 +77,21 @@ class Development:
     developed_radius_ratio: float  # developed silver radius / crystal radius (>= 1)
     base_fog_density: float
     opacity: float = 1.0  # fraction of light a developed grain blocks
+    # per population: probability that a crystal develops without exposure (fog grains).
+    # Empty means none. Unlike base_fog_density, fog grains are rendered and add grain.
+    fog_fraction: tuple[float, ...] = ()
+    # per population: "coverage" grains (colour sublayers, Step 12). Where a point is covered
+    # by at least one developed disc of population p it has density coverage_density[p];
+    # further overlapping discs add nothing (the sublayer's coupler is used up locally).
+    # Empty means the default: overlapping discs multiply transmittance by (1 - opacity).
+    coverage_density: tuple[float, ...] = ()
+
+    def fog(self, p: int) -> float:
+        return float(self.fog_fraction[p]) if self.fog_fraction else 0.0
+
+    def cover_transmittance(self, p: int) -> float:
+        """Transmittance of a covered point in coverage mode (0 for opaque grains)."""
+        return 10.0 ** -float(self.coverage_density[p])
 
 
 @dataclass(frozen=True)
@@ -147,6 +162,11 @@ def p_developable(lam, threshold_median: float, threshold_sigma: float) -> np.nd
 # --------------------------------------------------------------------------- density
 
 
+def p_total(p_dev, fog: float):
+    """Development probability including fog: P = f + (1 - f) P_dev."""
+    return p_dev if fog == 0.0 else fog + (1.0 - fog) * np.asarray(p_dev)
+
+
 def _lognormal_nodes(median: float, sigma: float, n: int):
     """Gauss-Hermite nodes/weights for E[f(r)] with ln r ~ Normal(ln median, sigma)."""
     x, w = _hermgauss(n)
@@ -165,10 +185,15 @@ def net_density(log_exposure, stock: Stock, time_min: float, n_quad: int = 48,
     dev = stock.development(time_min)
     K = stock.photons_per_um2_per_lux_s
     parts = []
-    for pop, k_med in zip(stock.populations, dev.threshold_median, strict=True):
+    for p, (pop, k_med) in enumerate(zip(stock.populations, dev.threshold_median, strict=True)):
         r, w = _lognormal_nodes(pop.radius_median, pop.radius_sigma, n_quad)
         lam = pop.quantum_efficiency * K * np.pi * r[None, :] ** 2 * H[..., None]
-        pdev = p_developable(lam, k_med, pop.threshold_sigma)
+        pdev = p_total(p_developable(lam, k_med, pop.threshold_sigma), dev.fog(p))
+        if dev.coverage_density:
+            m = pop.density * np.sum(pdev * np.pi * (dev.developed_radius_ratio * r) ** 2 * w, axis=-1)
+            tau = dev.cover_transmittance(p)
+            parts.append(-np.log10(tau + (1.0 - tau) * np.exp(-m)))
+            continue
         dev_area = dev.opacity * np.pi * (dev.developed_radius_ratio * r) ** 2
         parts.append(pop.density * np.sum(pdev * dev_area * w, axis=-1) / LN10)
     return parts if per_population else np.sum(parts, axis=0)
@@ -183,9 +208,14 @@ def max_density(stock: Stock, time_min: float) -> float:
     """Density when every crystal has developed (the Boolean-model ceiling)."""
     dev = stock.development(time_min)
     total = 0.0
-    for pop in stock.populations:
+    for p, pop in enumerate(stock.populations):
         mean_r2 = pop.radius_median**2 * np.exp(2 * pop.radius_sigma**2)
-        total += pop.density * dev.opacity * np.pi * dev.developed_radius_ratio**2 * mean_r2
+        m = pop.density * np.pi * dev.developed_radius_ratio**2 * mean_r2
+        if dev.coverage_density:
+            tau = dev.cover_transmittance(p)
+            total += -np.log10(tau + (1.0 - tau) * np.exp(-m)) * LN10
+        else:
+            total += dev.opacity * m
     return dev.base_fog_density + total / LN10
 
 
@@ -202,28 +232,52 @@ def disc_overlap_area(d, radius):
     return out
 
 
-def transmittance_covariance(d_um, log_exposure: float, stock: Stock, time_min: float, n_quad: int = 48):
-    """Cov(T(x), T(x + d)) of the grain transmittance field (opaque grains, base + fog excluded).
-
-    For a Boolean model the probability that two points d apart are both uncovered is
-    T² exp(Σ_p ρ_p E[P_dev π-free overlap area of the developed disc with its shift by d]),
-    so the covariance is T² (exp(...) - 1). It vanishes beyond twice the largest
-    developed radius.
-    """
+def coverage_terms(d_um, log_exposure: float, stock: Stock, time_min: float, n_quad: int = 48):
+    """Per population (m_p, μ_p(d)): the mean number of developed discs covering a point,
+    and the mean number covering both of two points d apart. P(a point uncovered) = e^-m;
+    P(both uncovered) = e^(-2m + μ(d))."""
     dev = stock.development(time_min)
-    if dev.opacity != 1.0:
-        raise NotImplementedError("covariance implemented for opaque grains only")
     d = np.asarray(d_um, float)
     H = 10.0**log_exposure
     K = stock.photons_per_um2_per_lux_s
-    expo = np.zeros(d.shape)
-    for pop, k_med in zip(stock.populations, dev.threshold_median, strict=True):
+    out = []
+    for p, (pop, k_med) in enumerate(zip(stock.populations, dev.threshold_median, strict=True)):
         r, w = _lognormal_nodes(pop.radius_median, pop.radius_sigma, n_quad)
-        pdev = p_developable(pop.quantum_efficiency * K * np.pi * r**2 * H, k_med, pop.threshold_sigma)
-        overlap = disc_overlap_area(d[..., None], dev.developed_radius_ratio * r)
-        expo += pop.density * np.sum(pdev * w * overlap, axis=-1)
+        pdev = p_total(p_developable(pop.quantum_efficiency * K * np.pi * r**2 * H, k_med, pop.threshold_sigma),
+                       dev.fog(p))
+        R = dev.developed_radius_ratio * r
+        out.append((float(pop.density * np.sum(pdev * w * np.pi * R**2)),
+                    pop.density * np.sum(pdev * w * disc_overlap_area(d[..., None], R), axis=-1)))
+    return out
+
+
+def transmittance_covariance(d_um, log_exposure: float, stock: Stock, time_min: float, n_quad: int = 48):
+    """Cov(T(x), T(x + d)) of the grain transmittance field (base + fog density excluded).
+
+    A point covered by n developed discs of opacity α transmits (1 - α)^n. Discs covering
+    both of two points d apart are Poisson with mean μ(d) = Σ_p ρ_p E[P_dev · overlap area
+    of the developed disc with its shift by d], so E[T(x) T(x + d)] = T² exp(α² μ(d)) and
+    the covariance is T² (exp(α² μ) - 1) (opaque grains: α = 1). It vanishes beyond twice
+    the largest developed radius.
+
+    In coverage mode each population is a random set: a point has transmittance τ_p where
+    covered (probability 1 - e^-m_p) and 1 elsewhere, populations are independent, and
+    E[T_p(x) T_p(x + d)] = T̄_p² + (1 - τ_p)² e^(-2 m_p) (e^(μ_p(d)) - 1).
+    """
+    dev = stock.development(time_min)
+    d = np.asarray(d_um, float)
+    terms = coverage_terms(d, log_exposure, stock, time_min, n_quad)
+    if dev.coverage_density:
+        prod, prod_mean = np.ones(d.shape), 1.0
+        for p, (m, mu) in enumerate(terms):
+            tau = dev.cover_transmittance(p)
+            t_mean = tau + (1.0 - tau) * np.exp(-m)
+            prod = prod * (t_mean**2 + (1.0 - tau) ** 2 * np.exp(-2.0 * m) * np.expm1(mu))
+            prod_mean *= t_mean**2
+        return prod - prod_mean
+    expo = sum(mu for _, mu in terms)
     T = 10.0 ** -float(net_density(np.array([log_exposure]), stock, time_min, n_quad)[0])
-    return T * T * np.expm1(expo)
+    return T * T * np.expm1(dev.opacity**2 * expo)
 
 
 def log_exposure_for_net_density(target: float, stock: Stock, time_min: float, n_quad: int = 48) -> float:
@@ -233,6 +287,20 @@ def log_exposure_for_net_density(target: float, stock: Stock, time_min: float, n
         return float(net_density(np.array([le]), stock, time_min, n_quad)[0]) - target
 
     return brentq(f, -5.0, 3.0, xtol=1e-10)
+
+
+def rms_granularity_at(log_exposure: float, stock: Stock, time_min: float, aperture_diameter_um: float = 48.0,
+                       n_quad: int = 48, n_d: int = 4001) -> float:
+    """RMS density fluctuation σ_D through a circular aperture at a given log exposure (see
+    ``rms_granularity``). ``n_d`` points sample the covariance's range."""
+    dev = stock.development(time_min)
+    r_hi = max(p.radius_median * np.exp(6.0 * p.radius_sigma) for p in stock.populations)
+    d = np.linspace(0.0, 2 * dev.developed_radius_ratio * r_hi, n_d)
+    cov = transmittance_covariance(d, log_exposure, stock, time_min, n_quad)
+    a = 0.5 * aperture_diameter_um
+    var = np.trapezoid(cov * disc_overlap_area(d, a) * 2 * np.pi * d, d) / (np.pi * a * a) ** 2
+    T = 10.0 ** -float(net_density(np.array([log_exposure]), stock, time_min, n_quad)[0])
+    return float(np.sqrt(var) / (T * LN10))
 
 
 def rms_granularity(stock: Stock, time_min: float, net_density_target: float = 1.0,
