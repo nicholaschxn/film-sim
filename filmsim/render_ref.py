@@ -96,6 +96,15 @@ def lattice_offsets(lattice: int):
     return oy.ravel(), ox.ravel()
 
 
+def fog_rescaled(u, fog: float):
+    """The photon uniform after the fog draw: a crystal is fog (always developed) when
+    u < fog; otherwise u is rescaled to (u - fog) / (1 - fog), a fresh uniform for the
+    photon test. Fog crystals get -1, which passes any test. fog = 0 leaves u unchanged."""
+    if fog <= 0.0:
+        return u
+    return np.where(u < fog, -1.0, (u - fog) / (1.0 - fog))
+
+
 def exposure_array(exposure, shape, offset=(0, 0)):
     """(H, output shape, offset) from a scalar or an array with an optional margin."""
     H = np.asarray(exposure, float)
@@ -161,7 +170,8 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
         px = ((gx[..., None] + lx) * pixel_um).ravel()
     else:
         raise ValueError(f"unknown sampling {sampling!r}")
-    count = np.zeros(py.shape, dtype=np.int32)
+    count = np.zeros(py.shape, dtype=np.int32)  # overlapping discs (default mode)
+    t_cover = np.ones(py.shape)  # coverage mode: product of covered sublayers' transmittances
 
     def exposure_at(x_um, y_um):
         return _bilinear(H, y_um / pixel_um - origin_px[0] - 0.5 + ey, x_um / pixel_um - origin_px[1] - 0.5 + ex)
@@ -177,7 +187,7 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
         # --- exposure -> developable?
         lam = pop.quantum_efficiency * K * np.pi * cg.radius_um**2 * exposure_at(cg.x_um, cg.y_um)
         k = k_med * np.exp(pop.threshold_sigma * cg.z_threshold)
-        developed = cg.valid & (cg.u_photon < gammainc(np.ceil(k), lam))
+        developed = cg.valid & (fog_rescaled(cg.u_photon, dev.fog(p)) < gammainc(np.ceil(k), lam))
         stats["crystals"].append(int(cg.valid.sum()))
         stats["developed"].append(int(developed.sum()))
 
@@ -194,6 +204,7 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
         # --- coverage: count developed discs covering each sample point
         pcx = np.floor(px / cell).astype(np.int64) - cx0
         pcy = np.floor(py / cell).astype(np.int64) - cy0
+        count_p = np.zeros(py.shape, dtype=np.int32)
         for a in range(0, py.size, chunk):
             b = slice(a, a + chunk)
             qx, qy = px[b, None], py[b, None]
@@ -203,9 +214,16 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
                     idx = (pcy[b] + oy_) * nx + (pcx[b] + ox_)
                     d2 = (dx_[idx] - qx) ** 2 + (dy_[idx] - qy) ** 2
                     n += np.sum(d2 <= r2[idx], axis=1, dtype=np.int32)
-            count[b] += n
+            count_p[b] = n
+        if dev.coverage_density:
+            t_cover *= np.where(count_p > 0, dev.cover_transmittance(p), 1.0)
+        else:
+            count += count_p
 
-    t_point = (1.0 - dev.opacity) ** count if dev.opacity < 1.0 else (count == 0).astype(float)
+    if dev.coverage_density:
+        t_point = t_cover
+    else:
+        t_point = (1.0 - dev.opacity) ** count if dev.opacity < 1.0 else (count == 0).astype(float)
     t_grain = t_point.reshape(h, w, n_samples).mean(axis=-1)
     t_total = t_grain * 10.0 ** (-dev.base_fog_density)
     t_floor = 0.5 / n_samples * 10.0 ** (-dev.base_fog_density)

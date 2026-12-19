@@ -53,7 +53,7 @@ MAX_POPS = 4
 
 # fp (float32) layout per population, then globals
 _FP_POP = ["density", "r_med", "r_sig", "q", "sig_k", "k_med", "cell_hi", "cell_lo", "mean_count",
-           "exp_neg_mean", "base_x", "base_y", "r_max"]
+           "exp_neg_mean", "base_x", "base_y", "r_max", "fog", "tau"]
 _NFP = len(_FP_POP)
 
 _HEADER = r"""
@@ -172,6 +172,16 @@ inline bool developable(float a, float lam, float u) {
     return u < poisson_tail_ge(a, lam);
 }
 
+constant float POISSON_SKIP_MEAN = 50.0f;      // larger crystal counts per cell skip the far left tail
+
+// Poisson pmf at n >= 1 (Stirling series for log n!; relative error ~1e-6 in float32)
+inline float poisson_pmf(int n, float mean) {
+    float x = float(n);
+    float lf = x * metal::precise::log(x) - x + 0.5f * metal::precise::log(6.283185307179586f * x)
+             + 1.0f / (12.0f * x) - 1.0f / (360.0f * x * x * x);
+    return metal::precise::exp(x * metal::precise::log(mean) - mean - lf);
+}
+
 inline float2 normal_pair(uint hprefix, uint sa, uint sb) {
     float u1 = u_from(hstep(hprefix, sa));
     float u2 = u_from(hstep(hprefix, sb));
@@ -196,7 +206,8 @@ inline float bilinear(P img, int h, int w, float fy, float fx) {
 """
 
 _SOURCE = r"""
-    // template: NPOP, MODE (0 gaussian, 1 lattice), NS (samples, or lattice side), NW (bit words)
+    // template: NPOP, MODE (0 gaussian, 1 lattice), NS (samples, or lattice side), NW (bit words),
+    //           COVER (1: one coverage mask per population, coverage-mode sublayers)
     uint idx = thread_position_in_grid.x;
     const int H = ip[0], W = ip[1];
     if (idx >= uint(H * W)) return;
@@ -227,15 +238,17 @@ _SOURCE = r"""
             fy0 = metal::min(fy0, sy[(MODE == 1) ? 0 : s]); fy1 = metal::max(fy1, sy[(MODE == 1) ? 0 : s]);
         }
     }
-    uint cov[NW];
-    for (int k = 0; k < NW; ++k) cov[k] = 0u;
+    constexpr int NMASK = (COVER == 1) ? NPOP : 1;
+    uint cov[NW * NMASK];
+    for (int k = 0; k < NW * NMASK; ++k) cov[k] = 0u;
     const float lstep = p / float(NS);
 
     for (int pop = 0; pop < NPOP; ++pop) {
         const device float* f = fp + pop * NFP;
         const float density = f[0], r_med = f[1], r_sig = f[2], q = f[3], sig_k = f[4], k_med = f[5];
         const float cell_hi = f[6], cell_lo = f[7], mean_count = f[8], exp_neg_mean = f[9];
-        const float base_x = f[10], base_y = f[11], r_max = f[12];
+        const float base_x = f[10], base_y = f[11], r_max = f[12], fog = f[13];
+        const int mo = (COVER == 1) ? pop * NW : 0;   // this population's coverage mask
         const int cxr = ip[9 + 2 * pop], cyr = ip[10 + 2 * pop];
         const float rdev = g * r_max;
         const float cell = cell_hi + cell_lo;
@@ -252,10 +265,16 @@ _SOURCE = r"""
             for (int dcx = dcx0; dcx <= dcx1; ++dcx) {
                 float ox = (metal::fma(float(dcx), cell_hi, -pxo) + float(dcx) * cell_lo) + base_x;
                 uint hc = hstep(hstep(hstep(hstep(0u, seed), uint(pop)), uint(cxr + dcx)), uint(cyr + dcy));
-                // crystal count: Poisson(mean_count) by inverse CDF
+                // crystal count: Poisson(mean_count) by inverse CDF (as grains.poisson_inverse)
                 float u = u_from(hstep(hstep(hc, 0u), 0u));
                 int n = 0; float pk = exp_neg_mean, cdf = pk;
-                while (u > cdf && n < 100000) { n += 1; pk *= mean_count / float(n); cdf += pk; }
+                if (mean_count > POISSON_SKIP_MEAN) {
+                    // e^-mean underflows float32 for mean > 87: start 7 sd below the mean, where
+                    // P(N < n0) < 1e-10 is far below the hashed uniforms' resolution (6e-8)
+                    n = int(metal::floor(mean_count - 7.0f * metal::sqrt(mean_count)));
+                    pk = poisson_pmf(n, mean_count); cdf = pk;
+                }
+                while (u > cdf && n < 1000000) { n += 1; pk *= mean_count / float(n); cdf += pk; }
                 for (int i = 0; i < n; ++i) {
                     uint hi_ = hstep(hc, uint(i));
                     float x = ox + u_from(hstep(hi_, 1u)) * cell;      // relative to pixel origin
@@ -269,7 +288,9 @@ _SOURCE = r"""
                     float Hx = bilinear(expo, EH, EW, (pyo + y) / p - 0.5f + float(EY), (pxo + x) / p - 0.5f + float(EX));
                     float lam = q * K * 3.14159265358979f * r * r * Hx;
                     float uph = u_from(hstep(hi_, 7u));
-                    if (!developable(metal::ceil(k), lam, uph)) continue;
+                    if (fog > 0.0f) {                  // fog crystal, else rescaled uniform (render_ref.fog_rescaled)
+                        if (uph >= fog && !developable(metal::ceil(k), lam, (uph - fog) / (1.0f - fog))) continue;
+                    } else if (!developable(metal::ceil(k), lam, uph)) continue;
                     float R2 = R * R;
                     if (MODE == 1) {
                         int j0 = metal::max(int(metal::ceil((x - R) / lstep - 0.5f)), 0);
@@ -282,19 +303,30 @@ _SOURCE = r"""
                                 float dx = (float(jj) + 0.5f) / float(NS) * p - x;
                                 if (dx * dx + dy * dy <= R2) {
                                     int b = ii * NS + jj;
-                                    cov[b >> 5] |= (1u << (b & 31));
+                                    cov[mo + (b >> 5)] |= (1u << (b & 31));
                                 }
                             }
                         }
                     } else {
                         for (int s = 0; s < NS; ++s) {
                             float dx = sx[(MODE == 1) ? 0 : s] - x, dy = sy[(MODE == 1) ? 0 : s] - y;
-                            if (dx * dx + dy * dy <= R2) cov[s >> 5] |= (1u << (s & 31));
+                            if (dx * dx + dy * dy <= R2) cov[mo + (s >> 5)] |= (1u << (s & 31));
                         }
                     }
                 }
             }
         }
+    }
+    if (COVER == 1) {                  // mean over points of the product of covered sublayers' transmittances
+        float tsum = 0.0f;
+        for (int b = 0; b < NPTS; ++b) {
+            float t = 1.0f;
+            for (int pop = 0; pop < NPOP; ++pop)
+                if ((cov[pop * NW + (b >> 5)] >> (b & 31)) & 1u) t *= fp[pop * NFP + 14];
+            tsum += t;
+        }
+        out[idx] = tsum / float(NPTS);
+        return;
     }
     int covered = 0;
     for (int k = 0; k < NW; ++k) covered += metal::popcount(cov[k]);
@@ -386,8 +418,9 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
     dev = stock.development(time_min)
     if dev.developed_radius_ratio > CELL_FACTOR:
         raise ValueError("developed radius ratio exceeds CELL_FACTOR")
-    if dev.opacity != 1.0:
-        raise NotImplementedError("the MLX renderer supports opaque grains only")
+    cover = bool(dev.coverage_density)
+    if dev.opacity != 1.0 and not cover:
+        raise NotImplementedError("the MLX renderer supports opaque grains or coverage sublayers only")
     if len(stock.populations) > MAX_POPS:
         raise ValueError(f"at most {MAX_POPS} grain populations")
     if sampling == "lattice":
@@ -414,19 +447,21 @@ def render(exposure, stock: Stock, time_min: float, pixel_um: float, shape: tupl
         fp, ip = [], [r1 - r0, w, int(seed) & 0xFFFFFFFF, ox, oy, expo.shape[0], expo.shape[1], *eoff]
         if ip[2] >= 2**31:
             ip[2] -= 2**32  # store as int32 bit pattern
-        for pop, k_med in zip(stock.populations, dev.threshold_median, strict=True):
+        for ip_, (pop, k_med) in enumerate(zip(stock.populations, dev.threshold_median, strict=True)):
             r_max = G.max_radius(pop.radius_median, pop.radius_sigma)
             cell = CELL_FACTOR * r_max
             cxr, cyr = math.floor(X0 / cell), math.floor(Y0 / cell)
             chi, clo = _split32(cell)
             mean = pop.density * cell * cell
             fp += [pop.density, pop.radius_median, pop.radius_sigma, pop.quantum_efficiency, pop.threshold_sigma,
-                   k_med, chi, clo, mean, math.exp(-mean), cxr * cell - X0, cyr * cell - Y0, r_max]
+                   k_med, chi, clo, mean, math.exp(-mean), cxr * cell - X0, cyr * cell - Y0, r_max,
+                   dev.fog(ip_), dev.cover_transmittance(ip_) if cover else 0.0]
             ip += [cxr, cyr]
         out = kernel(
             inputs=[mx.array(np.ascontiguousarray(expo)), mx.array(np.array(fp, np.float32)),
                     mx.array(gp), mx.array(np.array(ip, np.int32))],
-            template=[("NPOP", len(stock.populations)), ("MODE", mode), ("NS", ns), ("NW", nw)],
+            template=[("NPOP", len(stock.populations)), ("MODE", mode), ("NS", ns), ("NW", nw),
+                      ("COVER", int(cover))],
             grid=((r1 - r0) * w, 1, 1),
             threadgroup=(64, 1, 1),
             output_shapes=[((r1 - r0) * w,)],
