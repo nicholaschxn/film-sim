@@ -1,6 +1,7 @@
 # Large / third-party inputs (not committed)
 raw/
 raw*/
+*raw files/
 datasheets/
 
 # Virtual environment
