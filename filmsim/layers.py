@@ -160,11 +160,12 @@ def scene_cct(img) -> float:
 
 def layer_exposure_maps(img, ei: float = EI_TUNGSTEN, ev: float = 0.0, filter_name: str | None = None,
                         cct_k: float | None = None, step: int = 1, meter_step: int = 4,
-                        rows_per_block: int = 256) -> tuple[np.ndarray, dict]:
+                        rows_per_block: int = 256, binning: int = 1) -> tuple[np.ndarray, dict]:
     """Per-pixel layer exposures (H, W, 3) in 3200 K-equivalent lux-s, order B, G, R.
 
     The meter reads the frame's mean photopic Y; that reading gets H_m = q·K/EI (ISO 2720),
-    times 2^ev. ``step`` subsamples pixels (for previews and tests).
+    times 2^ev. ``step`` subsamples pixels (for previews and tests); ``binning`` averages
+    n x n camera pixels first (light is linear, so this is the exposure of the bigger pixel).
     """
     cct = scene_cct(img) if cct_k is None else float(cct_k)
     up, table = exposure_table(cct, filter_name)
@@ -176,10 +177,17 @@ def layer_exposure_maps(img, ei: float = EI_TUNGSTEN, ev: float = 0.0, filter_na
     hm = pipeline.metered_exposure(ei)
     scale = np.float32(hm * 2.0**ev / meter)
     h, w = img.shape
-    rows = range(0, h, rows_per_block * step)
+    if binning > 1:
+        if step != 1:
+            raise ValueError("use either step or binning")
+        h = h // binning * binning
+    block = rows_per_block * step * binning
     out = []
-    for r0 in rows:
-        rgb = img.rgb(rows=slice(r0, min(r0 + rows_per_block * step, h)), step=step) @ m.T
+    for r0 in range(0, h, block):
+        rgb = img.rgb(rows=slice(r0, min(r0 + block, h)), step=step)
+        if binning > 1:
+            rgb = pipeline.bin_pixels(rgb, binning)
+        rgb = rgb @ m.T
         out.append((up.lookup(table[..., :3], rgb) * scale).astype(np.float32))
     info = dict(cct_k=cct, filter=filter_name, ei=float(ei), ev=float(ev), meter_reading=meter,
                 metered_lux_s=hm, worst_node_de=float(up.residual_de.max()))

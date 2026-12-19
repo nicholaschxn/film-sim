@@ -1,0 +1,287 @@
+"""RAW → VISION3 500T 5219 negative → print on VISION 2383 (or a simple scan) → sRGB.
+
+1. **Exposure** (Step 10): camera RGB → reflectance spectra under the scene illuminant →
+   B, G, R layer exposures in 3200 K-equivalent lux-s. The anchor is the Step 6
+   averaging meter at EI 500 (Kodak's 3200 K rating), times 2^ev. No camera filter: a
+   daylight scene is shot unfiltered, as on set without a No. 85 (``filter_name`` adds one).
+2. **Effective exposure** (Step 13): scattering → halation → adjacency → interlayer.
+   Halation's kernel is ~3 mm wide, so it is computed once over the whole frame on a
+   coarse grid (``HALATION_GRID_UM``, block means, then bilinear back to pixels). The
+   ~20 µm grid only blurs the halo by less than its own width; the scatter that halation
+   acts on (σ ≤ 7 µm) is skipped on that grid, which conserves its energy.
+3. **Development**: every crystal rendered on the GPU (``render_colour``), or the mean dye
+   amounts (``grain=False``, seconds).
+4. **Output**:
+   * ``"print"`` (default): printed on 2383 by ``print_2383`` (printer lamp, printer lights
+     from the LAD patch, xenon projection, the print's D-min as white);
+   * ``"scan"``: a simple scanner: each Status M channel inverted like Step 6's B&W scan,
+     the grey (timed like the print) at 18% in every channel, film channels used directly
+     as sRGB channels.
+
+Printer lights ("timing"): by default the print is timed to the scene, as a lab's colour
+timer would: a grey at the meter reading, lit by the scene illuminant (the as-shot CCT) and
+seen through the camera filter, prints neutral at visual density 1.0. ``timing="3200k"``
+instead prints with the LAD lights (a 3200 K grey neutral at 1.0), a one-light print that
+shows the film's tungsten balance: daylight unfiltered goes blue. The timing ignores ``ev``,
+so ``ev`` acts as an exposure error (+1 EV prints darker), as in the B&W scan;
+``print_points`` trims the lights (+ = darker, 1 point = 0.025 log E). The scan is
+grey-balanced the same way.
+
+Strips: the frame is processed in row strips carrying real neighbours as margins
+(effects + crystal reach), so strips and crops join (to the FFT rounding of halation).
+
+Known limitations (Step 14): the per-pixel spectrum is formed from pixel-mean dye amounts
+(a partial linearisation, Step 12); the lattice is capped at 32 × 32, coarser than the
+pitch that resolves 5219's smallest dye clouds once pixels exceed ~2 µm, which inflates
+grain (Step 15 addresses colour speed and grain at large pixels).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from . import colour, develop_colour as dc, layers, pipeline, print_2383 as p23, render_colour, render_ref
+from . import interlayer as il, units
+
+EI = layers.EI_TUNGSTEN  # 500
+HALATION_GRID_UM = 20.0
+MAX_LATTICE = 32
+DATA_MAX_LOG_E = 0.98  # top of Kodak's 5219 characteristic curves
+
+
+# --------------------------------------------------------------------------- pieces
+
+
+def grey_dye_amounts(process: dc.ColourProcess, ei: float = EI, cct_k: float = layers.REFERENCE_CCT,
+                     filter_name: str | None = None, stops=0.0) -> np.ndarray:
+    """Mean negative dye amounts of uniform greys ``stops`` (scalar or array) from the meter
+    reading (exposure H_m at ``ei``), lit by a blackbody at ``cct_k`` and shot through ``filter_name``. At 3200 K
+    with no filter this is Kodak's LAD patch.
+
+    The grey goes through the whole effect chain (a uniform field: halation's uniform gain,
+    and interlayer inhibition, which is zero only for a 3200 K grey), as a colour timer
+    measures the real negative."""
+    hm = pipeline.metered_exposure(ei)
+    speed = layers.relative_speed(units.blackbody(layers.WL, cct_k), layers.WL, filter_name)
+    st = np.atleast_1d(np.asarray(stops, float))
+    eff = np.stack([process.effective_exposure(np.broadcast_to(hm * 2.0**s * speed, (3, 3, 3)), 10.0)[1, 1]
+                    for s in st])  # each grey a separate uniform field
+    out = process.mean_dye_amounts(eff)
+    return out[0] if np.ndim(stops) == 0 else out
+
+
+def printer_for(process: dc.ColourProcess, ei: float = EI, print_points=(0.0, 0.0, 0.0),
+                cct_k: float = layers.REFERENCE_CCT, filter_name: str | None = None) -> p23.Printer:
+    """Printer lights that print the grey of ``grey_dye_amounts`` neutral at visual density
+    1.0, then trimmed by ``print_points``. At 3200 K (the default) these are the LAD lights."""
+    return p23.lad_printer(grey_dye_amounts(process, ei, cct_k, filter_name)).trimmed(print_points)
+
+
+def points_from_lad(printer: p23.Printer, process: dc.ColourProcess, ei: float = EI) -> np.ndarray:
+    """The printer's lights relative to the 3200 K LAD lights, in printer points."""
+    ref = np.asarray(printer_for(process, ei).lights_log_e)
+    return (np.asarray(printer.lights_log_e) - ref) / p23.PRINTER_POINT_LOG_E
+
+
+def scan_curves(process: dc.ColourProcess, ei: float = EI, cct_k: float = layers.REFERENCE_CCT,
+                filter_name: str | None = None) -> list[pipeline.ScanCurve]:
+    """Step 6-style scan curves for the Status M B, G, R channels: the grey of
+    ``grey_dye_amounts`` (lit by ``cct_k``) at 18% in every channel, black at D-min, the
+    curve's top (log E +3) at white, γ = the channel's slope over ±0.5 log E around grey."""
+    g = process.halation.uniform_gain()
+
+    def sm(amounts):
+        return colour.status_m_from_amounts(amounts)
+
+    d_m, d_lo, d_hi = sm(grey_dye_amounts(process, ei, cct_k, filter_name, np.array([0.0, -0.5, 0.5]) / math.log10(2)))
+    d_base = sm(process.mean_dye_amounts(np.full(3, 1e-8) * g))
+    d_max = sm(process.mean_dye_amounts(np.full(3, 1e3) * g))
+    return [pipeline.ScanCurve(float(d_m[k]), float(d_hi[k] - d_lo[k]), float(d_base[k]), float(d_max[k]))
+            for k in range(3)]
+
+
+def scan_image(neg_dye_amounts: np.ndarray, curves) -> np.ndarray:
+    """Linear sRGB-channel positive (h, w, 3) from negative dye amounts: R from the red
+    density, G from green, B from blue."""
+    out = np.empty(neg_dye_amounts.shape, np.float32)
+    for r in range(0, out.shape[0], 64):
+        d = colour.status_m_from_amounts(neg_dye_amounts[r:r + 64])
+        out[r:r + 64] = np.stack([curves[k].linear(d[..., k]) for k in (2, 1, 0)], axis=-1)
+    return out
+
+
+def _block_mean(a: np.ndarray, f: int) -> np.ndarray:
+    h, w = a.shape[:2]
+    H, W = -(-h // f) * f, -(-w // f) * f
+    a = np.pad(a, ((0, H - h), (0, W - w), (0, 0)), mode="edge")
+    return a.reshape(H // f, f, W // f, f, -1).mean(axis=(1, 3))
+
+
+class CoarseHalation:
+    """Halation light of a whole frame, computed on a coarse grid and read back per region."""
+
+    def __init__(self, H: np.ndarray, halation, pixel_um: float, grid_um: float = HALATION_GRID_UM):
+        self.f = max(1, int(round(grid_um / pixel_um)))
+        self.active = bool(np.any(np.asarray(halation.layer_transmission) * halation.strength > 0))
+        if self.active:
+            Hc = _block_mean(np.asarray(H, np.float64), self.f)
+            self.light = halation.apply(Hc, pixel_um * self.f) - Hc
+
+    def region(self, y0: int, y1: int, x0: int, x1: int) -> np.ndarray | None:
+        """Halation light at pixels [y0:y1, x0:x1] (bilinear from the coarse grid)."""
+        if not self.active:
+            return None
+        if self.f == 1:
+            return self.light[y0:y1, x0:x1]
+        from scipy.ndimage import map_coordinates
+
+        yy = (np.arange(y0, y1) + 0.5) / self.f - 0.5
+        xx = (np.arange(x0, x1) + 0.5) / self.f - 0.5
+        Y, X = np.meshgrid(yy, xx, indexing="ij")
+        return np.stack([map_coordinates(self.light[..., k], [Y, X], order=1, mode="nearest")
+                         for k in range(self.light.shape[-1])], axis=-1)
+
+
+# --------------------------------------------------------------------------- develop
+
+
+@dataclass
+class ColourReport:
+    source: str
+    output: str
+    shape: tuple[int, int]
+    crop: tuple[int, int, int, int] | None
+    pixel_um: float
+    grain: bool
+    lattice: int | None
+    output_mode: str
+    seed: int
+    exposure: dict
+    halation: dict
+    interlayer: dict
+    printer: dict | None
+    frac_above_datasheet: float  # pixels with a layer's effective exposure above log E +0.98
+    seconds: float
+
+    def as_json(self) -> str:
+        return json.dumps(asdict(self), indent=1, default=str)
+
+
+def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float = EI, ev: float = 0.0,
+            seed: int = 0, binning: int = 1, crop: tuple[int, int, int, int] | None = None,
+            film_long_edge_mm: float = pipeline.FILM_LONG_EDGE_MM, output: str = "print",
+            print_points=(0.0, 0.0, 0.0), timing: str = "scene", grain: bool = True, filter_name: str | None = None,
+            jpeg_path=None, strip_rows: int = 256, log=print) -> ColourReport:
+    """Develop ``img`` on 5219, print it on 2383 (or scan it) and write a 16-bit RGB TIFF."""
+    import tifffile
+
+    t0 = time.perf_counter()
+    if output not in ("print", "scan"):
+        raise ValueError(f"output must be 'print' or 'scan', not {output!r}")
+    process = dc.load_5219() if process is None else process
+    stock = process.stock
+
+    H, info = layers.layer_exposure_maps(img, ei=ei, ev=ev, filter_name=filter_name, binning=binning)
+    full_h, full_w = H.shape[:2]
+    pixel_um = film_long_edge_mm * 1000.0 / max(full_h, full_w)
+    x0, y0, w, h = crop if crop else (0, 0, full_w, full_h)
+    if not (0 <= x0 and 0 <= y0 and x0 + w <= full_w and y0 + h <= full_h and w > 0 and h > 0):
+        raise ValueError(f"crop {crop} outside the {full_w} x {full_h} frame")
+    lattice = None
+    if grain:
+        lattice = min(MAX_LATTICE, max(1, math.ceil(pixel_um / render_colour.resolving_lattice_um(stock) - 1e-9)))
+    log(f"{img.metadata.get('source', '?')}: {full_w} x {full_h} px at {pixel_um:.2f} µm/px; "
+        f"illuminant {info['cct_k']:.0f} K; meter {info['metered_lux_s']:.4g} lux-s at EI {ei:g}"
+        f"{f', {ev:+g} EV' if ev else ''}; rendering {w} x {h} px, "
+        + (f"grain (lattice {lattice} x {lattice})" if grain else "mean dyes (no grain)"))
+
+    halo = CoarseHalation(H, process.halation, pixel_um)
+    m_fx = max(s.margin_px(pixel_um) for s in process.spreads) + process.interlayer.margin_px(pixel_um)
+    m_gr = max(render_ref.exposure_margin_px(layer, stock.time_min, pixel_um, "lattice")
+               for layer in stock.layers) if grain else 0
+    if timing not in ("scene", "3200k"):
+        raise ValueError(f"timing must be 'scene' or '3200k', not {timing!r}")
+    printer = curves = None
+    if output == "print":
+        if timing == "scene":
+            printer = printer_for(process, ei, print_points, info["cct_k"], filter_name)
+        else:
+            printer = printer_for(process, ei, print_points)
+        pts = points_from_lad(printer, process, ei)
+        log(f"  printer lights (log E) {np.round(printer.lights_log_e, 3).tolist()}: "
+            f"{'timed to the scene' if timing == 'scene' else 'LAD (3200 K)'}"
+            f"{f' + trims {tuple(print_points)}' if any(print_points) else ''}; "
+            f"B/G/R {pts[0]:+.0f} / {pts[1]:+.0f} / {pts[2]:+.0f} points from the LAD lights")
+    else:
+        curves = scan_curves(process, ei, info["cct_k"], filter_name) if timing == "scene" else scan_curves(process, ei)
+
+    out = np.empty((h, w, 3), np.uint16)
+    n_above = 0
+    for r0 in range(0, h, strip_rows):
+        r1 = min(h, r0 + strip_rows)
+        # exposure for the strip, the crystals' reach around it, and the effects' margin
+        gy0, gy1 = max(0, y0 + r0 - m_gr), min(full_h, y0 + r1 + m_gr)
+        gx0, gx1 = max(0, x0 - m_gr), min(full_w, x0 + w + m_gr)
+        sy0, sy1 = max(0, gy0 - m_fx), min(full_h, gy1 + m_fx)
+        sx0, sx1 = max(0, gx0 - m_fx), min(full_w, gx1 + m_fx)
+        eff = process.effective_exposure(H[sy0:sy1, sx0:sx1], pixel_um,
+                                         halation_light=halo.region(sy0, sy1, sx0, sx1))
+        eff = eff[gy0 - sy0:gy1 - sy0, gx0 - sx0:gx1 - sx0]
+        off = (y0 + r0 - gy0, x0 - gx0)
+        core = eff[off[0]:off[0] + r1 - r0, off[1]:off[1] + w]
+        n_above += int(np.count_nonzero(core.max(axis=-1) > 10.0**DATA_MAX_LOG_E))
+        if grain:
+            dyes = render_colour.render(eff, stock, pixel_um, shape=(r1 - r0, w), exposure_offset=off,
+                                        origin_px=(y0 + r0, x0), seed=seed, lattice=lattice).dye_amounts
+        else:
+            dyes = process.mean_dye_amounts(core)
+        lin = p23.print_image(dyes, printer) if printer else scan_image(dyes, curves)
+        out[r0:r1] = np.round(p23.srgb_encode(lin) * 65535.0).astype(np.uint16)
+        log(f"  rows {r1}/{h}  ({time.perf_counter() - t0:.0f} s)")
+
+    report = ColourReport(
+        source=str(img.metadata.get("source", "")), output=str(out_path), shape=(h, w),
+        crop=tuple(crop) if crop else None, pixel_um=pixel_um, grain=grain, lattice=lattice, output_mode=output,
+        seed=seed, exposure=info, halation=asdict(process.halation),
+        interlayer=dict(matrix=np.asarray(process.interlayer.matrix).tolist(), sigma_um=process.interlayer.sigma_um,
+                        strength=process.interlayer.strength),
+        printer=dict(lights_log_e=list(printer.lights_log_e), timing=timing,
+                     print_points=list(map(float, np.broadcast_to(print_points, 3))),
+                     points_from_lad=points_from_lad(printer, process, ei).tolist())
+        if printer else None,
+        frac_above_datasheet=n_above / (h * w), seconds=time.perf_counter() - t0)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tifffile.imwrite(out_path, out, photometric="rgb", description=report.as_json(), metadata=None,
+                     resolution=(10000.0 / pixel_um, 10000.0 / pixel_um), resolutionunit="CENTIMETER")
+    if jpeg_path:
+        from PIL import Image
+
+        Image.fromarray(np.round(out / 257.0).astype(np.uint8)).save(jpeg_path, quality=95)
+    log(f"  wrote {out_path}{f' and {jpeg_path}' if jpeg_path else ''}; {report.frac_above_datasheet:.1%} of "
+        f"pixels above the datasheet range (log E > {DATA_MAX_LOG_E}); {report.seconds:.0f} s")
+    return report
+
+
+def make_process(interlayer: str = "off", remjet: bool = True, halation_strength: float = 1.0,
+                 spreads: bool = True) -> dc.ColourProcess:
+    """The 5219 process with the CLI's switches."""
+    from . import halation as hal
+
+    halation = (hal.REMJET if remjet else hal.REMJET_REMOVED)
+    if halation_strength != 1.0:
+        from dataclasses import replace
+
+        halation = replace(halation, strength=halation_strength)
+    process = dc.load_5219(halation=halation, spreads=spreads)
+    if interlayer == "kodak":
+        process = process.with_(interlayer=il.kodak_gap_preset(process.stock))
+    elif interlayer != "off":
+        raise ValueError(f"interlayer must be 'off' or 'kodak', not {interlayer!r}")
+    return process

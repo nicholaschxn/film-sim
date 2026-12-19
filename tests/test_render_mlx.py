@@ -193,3 +193,24 @@ def test_colour_render_bands_and_crops_join(colour_stock):
     crop = render_colour.render(H[30 - m:60 + m, 30 - m:60 + m], colour_stock, 3.0, shape=(30, 30),
                                 origin_px=(30, 30), exposure_offset=(m, m), seed=4).dye_amounts
     np.testing.assert_array_equal(crop, full[30:60, 30:60])
+
+
+def test_colour_pipeline_grain_crop_matches_full_frame(tmp_path):
+    """Step 14: with rendered grain, a crop through the colour pipeline equals the same
+    region of the full frame (strips carry real neighbours for effects and crystals)."""
+    import tifffile
+
+    from filmsim import layers, pipeline_colour as pc, rawfile
+
+    rng = np.random.default_rng(11)
+    a = 0.05 + 0.4 * rng.random((40, 48, 3))
+    up, _ = layers.exposure_table(5500.0)
+    img = rawfile.LinearImage(np.round(a * 65535).astype(np.uint16), 65535.0, np.diag(up.xyz_from_rgb @ np.ones(3)),
+                              neutral_cct_k=5500.0)
+    kw = dict(grain=True, film_long_edge_mm=0.6, strip_rows=16, log=lambda *x: None)
+    pc.develop(img, tmp_path / "full.tif", **kw)
+    pc.develop(img, tmp_path / "crop.tif", crop=(10, 9, 24, 20), **kw)
+    full = tifffile.imread(tmp_path / "full.tif").astype(int)
+    crop = tifffile.imread(tmp_path / "crop.tif").astype(int)
+    assert np.abs(full[9:29, 10:34] - crop).max() <= 1
+    assert full.std() > 0

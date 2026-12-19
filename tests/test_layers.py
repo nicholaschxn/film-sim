@@ -81,3 +81,18 @@ def test_layer_exposure_maps_meter_anchor():
     h2, _ = layers.layer_exposure_maps(img, ei=500, ev=1.0, meter_step=1, step=2)
     assert h2.shape == (4, 6, 3)
     np.testing.assert_allclose(h2, 2 * pipeline.metered_exposure(500), rtol=1e-4)
+
+
+def test_layer_exposure_maps_binning():
+    """Binning averages camera pixels before the spectral lookup: on a frame of constant
+    2 x 2 blocks it equals subsampling."""
+    rng = np.random.default_rng(3)
+    blocks = rng.integers(200, 3800, size=(5, 7, 3)).astype(np.uint16)
+    px = np.repeat(np.repeat(blocks, 2, axis=0), 2, axis=1)
+    img = rawfile.LinearImage(pixels=px, white=4000.0, camera_to_xyz=np.eye(3), neutral_cct_k=5000.0)
+    hb, _ = layers.layer_exposure_maps(img, ei=500, meter_step=1, binning=2)
+    hs, _ = layers.layer_exposure_maps(img, ei=500, meter_step=1, step=2)
+    assert hb.shape == (5, 7, 3)
+    np.testing.assert_allclose(hb, hs, rtol=1e-6)
+    with pytest.raises(ValueError):
+        layers.layer_exposure_maps(img, binning=2, step=2)

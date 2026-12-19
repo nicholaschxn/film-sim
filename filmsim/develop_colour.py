@@ -50,12 +50,21 @@ class ColourProcess:
         return (max(s.margin_px(pixel_um) for s in self.spreads) + self.halation.margin_px(pixel_um)
                 + self.interlayer.margin_px(pixel_um))
 
-    def effective_exposure(self, H: np.ndarray, pixel_um: float, mode: str = "reflect") -> np.ndarray:
+    def effective_exposure(self, H: np.ndarray, pixel_um: float, mode: str = "reflect",
+                           halation_light: np.ndarray | None = None) -> np.ndarray:
         """Layer exposures (h, w, 3) in 3200 K-equivalent lux-s → the exposures each layer
-        develops as (same shape)."""
+        develops as (same shape).
+
+        ``halation_light``: the halation light (h, w, 3) computed elsewhere (e.g. on a coarse
+        grid over the whole frame, see ``pipeline_colour``); added instead of applying
+        ``self.halation`` here.
+        """
         H = np.asarray(H, np.float64)
         h1 = np.stack([s.scatter(H[..., k], pixel_um, mode) for k, s in enumerate(self.spreads)], axis=-1)
-        h1 = self.halation.apply(h1, pixel_um, mode)
+        if halation_light is None:
+            h1 = self.halation.apply(h1, pixel_um, mode)
+        else:
+            h1 += halation_light
         h2 = np.stack([s.adjacency(h1[..., k], pixel_um, mode) for k, s in enumerate(self.spreads)], axis=-1)
         return self.interlayer.apply(h2, self.stock, pixel_um, mode)
 
