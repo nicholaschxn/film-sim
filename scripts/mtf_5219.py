@@ -23,7 +23,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from filmsim import colour, datasheet, fit_colour, measure, model, spread  # noqa: E402
+from filmsim import colour, datasheet, develop_colour, fit_colour, measure, model, spread  # noqa: E402
 
 LOG_E = -1.6  # mean exposure of the test patterns (midscale)
 MOD = 0.3
@@ -63,9 +63,7 @@ def save(fits):
 
 
 def load_spreads(path: Path = OUT_JSON) -> dict[str, spread.Spread]:
-    d = json.loads(Path(path).read_text())["layers"]
-    return {k: spread.Spread(tuple(v["scatter_sigma_um"]), tuple(v["scatter_weight"]), v["adjacency_gain"],
-                             v["adjacency_sigma_um"]) for k, v in d.items()}
+    return dict(zip(colour.LAYERS, develop_colour.load_spreads(path)))
 
 
 def measure_rendered(spreads, stock):
