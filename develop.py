@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Develop a RAW photo on simulated EASTMAN DOUBLE-X 5222, or on KODAK VISION3 500T 5219
-printed on VISION 2383.
+or 250D 5207 printed on VISION 2383.
 
     python develop.py raw/photo.dng                    # → out/photo_5222.tif
     python develop.py raw/photo.dng --preview --jpeg   # seconds: statistical grain, binned 4 x 4
@@ -13,8 +13,10 @@ printed on VISION 2383.
     python develop.py raw/photo.dng --stock 5219 --print-points 0,-2,1 # printer-light trims B,G,R (+ = darker)
     python develop.py raw/photo.dng --stock 5219 --remjet --halation-strength 1 --interlayer off  # plain 5219
     python develop.py raw/photo.dng --stock 5219 --preview --grade --jpeg  # scan + automatic lab grade
+    python develop.py raw/photo.dng --stock 5207 --preview --jpeg      # 250D (daylight film), same options
+    python develop.py raw/photo.dng --stock 5207 --filter 80A --preview  # 250D under tungsten, behind an 80A
 
-See filmsim/pipeline.py (5222) and filmsim/pipeline_colour.py (5219) for the exposure
+See filmsim/pipeline.py (5222) and filmsim/pipeline_colour.py (5219, 5207) for the exposure
 anchor, the scan curve and the print.
 """
 
@@ -45,15 +47,16 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("raw", type=Path, help="RAW file (DNG or anything LibRaw reads)")
-    ap.add_argument("--stock", choices=("5222", "5219"), default="5222",
-                    help="5222 (Double-X, B&W, default) or 5219 (VISION3 500T, printed on 2383)")
+    ap.add_argument("--stock", choices=("5222", "5219", "5207"), default="5222",
+                    help="5222 (Double-X, B&W, default), 5219 (VISION3 500T) or 5207 (VISION3 250D), "
+                         "the colour ones printed on 2383")
     ap.add_argument("-o", "--output", type=Path, help="output TIFF (default out/<name>_<stock>.tif)")
     ap.add_argument("--jpeg", nargs="?", const=True, default=None,
                     help="also write an 8-bit JPEG preview (optionally give its path)")
     ap.add_argument("--time", type=float, default=pipeline.DEFAULT_TIME_MIN,
                     help="development time in D-96 at 21 °C: 4, 5, 6.5, 9 or 12 min (default 6.5)")
     ap.add_argument("--ei", type=float, default=None,
-                    help="meter exposure index (default: datasheet 250 for 5222, 500 for 5219)")
+                    help="meter exposure index (default: datasheet 250 for 5222, 500 for 5219, 250 for 5207)")
     ap.add_argument("--ev", type=float, default=0.0, help="exposure offset in stops from the averaging meter")
     ap.add_argument("--seed", type=int, default=0, help="film seed (which grains)")
     ap.add_argument("--bin", type=int, default=None,
@@ -66,7 +69,7 @@ def main(argv=None):
                     help="skip emulsion scattering/adjacency (the MTF), for comparison")
     ap.add_argument("--film-mm", type=float, default=pipeline.FILM_LONG_EDGE_MM,
                     help="film long edge in mm (default 36)")
-    colour = ap.add_argument_group("5219 options")
+    colour = ap.add_argument_group("colour options (5219, 5207)")
     colour.add_argument("--no-grain", action="store_true", help="mean dye amounts instead of rendered grain")
     colour.add_argument("--scan", action="store_true", help="simple scan of the negative instead of a 2383 print")
     colour.add_argument("--grade", type=float, nargs="?", const=0.5, default=None, metavar="STRENGTH",
@@ -83,20 +86,21 @@ def main(argv=None):
     colour.add_argument("--surround-gamma", type=float, default=None,
                         help="override the screen view's surround exponent (1 = none)")
     colour.add_argument("--one-light", action="store_true",
-                        help="print with the 3200 K LAD lights instead of timing the print to the scene "
-                             "(daylight then prints blue, as tungsten film does)")
+                        help="print with the stock's LAD lights (5219: 3200 K, 5207: daylight) instead of timing "
+                             "the print to the scene (daylight on 5219 then prints blue, tungsten on 5207 orange)")
     colour.add_argument("--interlayer", choices=("off", "kodak"), default="kodak",
                         help="interlayer (DIR) inhibition: the Kodak-gap preset (default; an unfitted prior) or off")
     remjet = colour.add_mutually_exclusive_group()
     remjet.add_argument("--remjet", dest="remjet", action="store_true", default=False,
-                        help="keep the rem-jet backing, as Kodak sells 5219 (almost no halation)")
+                        help="keep the rem-jet backing, as Kodak sells VISION3 (almost no halation)")
     remjet.add_argument("--no-remjet", dest="remjet", action="store_false",
                         help="remove the rem-jet backing: strong red halation (the default)")
     colour.add_argument("--halation-strength", type=float, default=4.0, help="scale halation (default 4)")
-    colour.add_argument("--filter", choices=("85",), default=None, help="camera filter: WRATTEN 2 No. 85")
+    colour.add_argument("--filter", choices=("85", "85B", "85C", "80A"), default=None,
+                        help="camera filter: WRATTEN 2 No. 85 (daylight on 5219) or 80A (tungsten on 5207)")
     args = ap.parse_args(argv)
-    if args.stock == "5219":
-        return _develop_5219(args)
+    if args.stock in ("5219", "5207"):
+        return _develop_colour(args)
 
     from filmsim import rawfile
 
@@ -112,21 +116,22 @@ def main(argv=None):
     return report
 
 
-def _develop_5219(args):
+def _develop_colour(args):
     from filmsim import pipeline_colour, rawfile
 
     binning = args.bin if args.bin is not None else (4 if args.preview else 1)
     grain = "none" if args.no_grain else "preview" if args.preview else "full"
     if args.grade is not None:
         args.scan = True
-    tag = ("_5219" + ("_graded" if args.grade is not None else "_scan" if args.scan else "")
+    tag = (f"_{args.stock}" + ("_graded" if args.grade is not None else "_scan" if args.scan else "")
            + {"full": "", "preview": "_preview", "none": "_nograin"}[grain])
     out = args.output or Path("out") / f"{args.raw.stem}{tag}.tif"
     jpeg = None
     if args.jpeg:
         jpeg = out.with_suffix(".jpg") if args.jpeg is True else Path(args.jpeg)
     process = pipeline_colour.make_process(interlayer=args.interlayer, remjet=args.remjet,
-                                           halation_strength=args.halation_strength, spreads=not args.no_spread)
+                                           halation_strength=args.halation_strength, spreads=not args.no_spread,
+                                           film=args.stock)
     from dataclasses import replace
 
     from filmsim import print_2383
@@ -137,10 +142,10 @@ def _develop_5219(args):
                           flare=viewing.flare if args.flare is None else args.flare,
                           surround_gamma=viewing.surround_gamma if args.surround_gamma is None else args.surround_gamma)
     img = rawfile.load(args.raw)
-    return pipeline_colour.develop(img, out, process=process, ei=args.ei or pipeline_colour.EI, ev=args.ev,
+    return pipeline_colour.develop(img, out, process=process, ei=args.ei, ev=args.ev,
                                    seed=args.seed, binning=binning, crop=args.crop, film_long_edge_mm=args.film_mm,
                                    output="scan" if args.scan else "print", print_points=args.print_points,
-                                   timing="3200k" if args.one_light else "scene", grade=args.grade, viewing=viewing,
+                                   timing="lad" if args.one_light else "scene", grade=args.grade, viewing=viewing,
                                    grain=grain, filter_name=args.filter, jpeg_path=jpeg)
 
 
