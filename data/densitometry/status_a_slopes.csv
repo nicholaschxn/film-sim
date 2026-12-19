@@ -1,0 +1,12 @@
+# source: ANSI/ISO 5-3-1995, ANSI/NAPM IT2.18-1996, 'Photography - Density measurements - Part 3: Spectral conditions', Table 3 'Status A - log10 spectral products' (normalized to 5.000 peak), p. 7
+#   https://law.resource.org/pub/us/cfr/ibr/001/aimm.it2.18.1996.pdf
+# extrapolation slopes of the log10 spectral product (per nm) below the first and above the
+#   last tabulated wavelength of each channel (printed in the table's columns)
+# transcribed by scripts/transcribe_status_m.py on 2026-12-19
+channel,side,slope_log10_per_nm
+B,short,0.380
+B,long,-0.140
+G,short,0.220
+G,long,-0.170
+R,short,0.270
+R,long,-0.040
