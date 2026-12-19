@@ -73,6 +73,12 @@ def main(argv=None):
                              "of this strength (0..1, default 0.5); implies --scan")
     colour.add_argument("--print-points", type=_points, default=(0.0, 0.0, 0.0),
                         help="printer-light trims, one number or B,G,R (+ = more light = darker; 1 point = 0.025 log E)")
+    colour.add_argument("--view", choices=("screen", "theatre"), default="screen",
+                        help="how the print is seen: screen (default; projection flare and the dark theatre "
+                             "carried to a dim room) or theatre (the bare print, darker shadows)")
+    colour.add_argument("--flare", type=float, default=None, help="override the screen view's flare (fraction of white)")
+    colour.add_argument("--surround-gamma", type=float, default=None,
+                        help="override the screen view's surround exponent (1 = none)")
     colour.add_argument("--one-light", action="store_true",
                         help="print with the 3200 K LAD lights instead of timing the print to the scene "
                              "(daylight then prints blue, as tungsten film does)")
@@ -113,11 +119,20 @@ def _develop_5219(args):
         jpeg = out.with_suffix(".jpg") if args.jpeg is True else Path(args.jpeg)
     process = pipeline_colour.make_process(interlayer=args.interlayer, remjet=not args.no_remjet,
                                            halation_strength=args.halation_strength, spreads=not args.no_spread)
+    from dataclasses import replace
+
+    from filmsim import print_2383
+
+    viewing = print_2383.SCREEN if args.view == "screen" else print_2383.THEATRE
+    if args.flare is not None or args.surround_gamma is not None:
+        viewing = replace(viewing, name="custom",
+                          flare=viewing.flare if args.flare is None else args.flare,
+                          surround_gamma=viewing.surround_gamma if args.surround_gamma is None else args.surround_gamma)
     img = rawfile.load(args.raw)
     return pipeline_colour.develop(img, out, process=process, ei=args.ei or pipeline_colour.EI, ev=args.ev,
                                    seed=args.seed, binning=binning, crop=args.crop, film_long_edge_mm=args.film_mm,
                                    output="scan" if args.scan else "print", print_points=args.print_points,
-                                   timing="3200k" if args.one_light else "scene", grade=args.grade,
+                                   timing="3200k" if args.one_light else "scene", grade=args.grade, viewing=viewing,
                                    grain=grain, filter_name=args.filter, jpeg_path=jpeg)
 
 

@@ -13,7 +13,9 @@
    amounts (``grain=False``, seconds).
 4. **Output**:
    * ``"print"`` (default): printed on 2383 by ``print_2383`` (printer lamp, printer lights
-     from the LAD patch, xenon projection, the print's D-min as white);
+     from the LAD patch, xenon projection, the print's D-min as white), seen as on a
+     display in a dim room (``print_2383.SCREEN``: 0.5% projection flare, CIECAM02 dark →
+     dim surround), or bare (``THEATRE``);
    * ``"scan"``: a simple scanner: each Status M channel inverted like Step 6's B&W scan,
      the grey (timed like the print) at 18% in every channel, film channels used directly
      as sRGB channels. ``grade`` adds an automatic lab-scanner grade (``Grade``: levels
@@ -227,11 +229,14 @@ class ColourReport:
 def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float = EI, ev: float = 0.0,
             seed: int = 0, binning: int = 1, crop: tuple[int, int, int, int] | None = None,
             film_long_edge_mm: float = pipeline.FILM_LONG_EDGE_MM, output: str = "print",
-            print_points=(0.0, 0.0, 0.0), timing: str = "scene", grade: float | None = None,
+            print_points=(0.0, 0.0, 0.0), timing: str = "scene", viewing: p23.Viewing | None = None,
+            grade: float | None = None,
             grain: bool = True, filter_name: str | None = None,
             jpeg_path=None, strip_rows: int = 256, log=print) -> ColourReport:
     """Develop ``img`` on 5219, print it on 2383 (or scan it) and write a 16-bit RGB TIFF.
 
+    viewing: how the print is seen (``print_2383.SCREEN`` by default: projection flare and
+    the dark theatre carried to a dim room; ``THEATRE`` is the bare print).
     grade: with ``output="scan"``, an automatic lab-scanner grade of this S-curve strength
     (0..1; see ``Grade``), or None for the plain scan.
     """
@@ -242,6 +247,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
         raise ValueError(f"output must be 'print' or 'scan', not {output!r}")
     process = dc.load_5219() if process is None else process
     stock = process.stock
+    viewing = p23.SCREEN if viewing is None else viewing
 
     H, info = layers.layer_exposure_maps(img, ei=ei, ev=ev, filter_name=filter_name, binning=binning)
     full_h, full_w = H.shape[:2]
@@ -273,7 +279,8 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
         log(f"  printer lights (log E) {np.round(printer.lights_log_e, 3).tolist()}: "
             f"{'timed to the scene' if timing == 'scene' else 'LAD (3200 K)'}"
             f"{f' + trims {tuple(print_points)}' if any(print_points) else ''}; "
-            f"B/G/R {pts[0]:+.0f} / {pts[1]:+.0f} / {pts[2]:+.0f} points from the LAD lights")
+            f"B/G/R {pts[0]:+.0f} / {pts[1]:+.0f} / {pts[2]:+.0f} points from the LAD lights; "
+            f"viewed: {viewing.name} (flare {viewing.flare:g}, surround γ {viewing.surround_gamma:.3g})")
     else:
         curves = scan_curves(process, ei, info["cct_k"], filter_name) if timing == "scene" else scan_curves(process, ei)
     graded = None
@@ -303,7 +310,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
                                         origin_px=(y0 + r0, x0), seed=seed, lattice=lattice).dye_amounts
         else:
             dyes = process.mean_dye_amounts(core)
-        lin = p23.print_image(dyes, printer) if printer else scan_image(dyes, curves)
+        lin = p23.print_image(dyes, printer, viewing=viewing) if printer else scan_image(dyes, curves)
         enc = p23.srgb_encode(lin)
         if graded:
             enc = graded.apply(enc)
@@ -318,7 +325,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
                         strength=process.interlayer.strength),
         printer=dict(lights_log_e=list(printer.lights_log_e), timing=timing,
                      print_points=list(map(float, np.broadcast_to(print_points, 3))),
-                     points_from_lad=points_from_lad(printer, process, ei).tolist())
+                     points_from_lad=points_from_lad(printer, process, ei).tolist(), viewing=asdict(viewing))
         if printer else None,
         grade=asdict(graded) if graded else None,
         frac_above_datasheet=n_above / (h * w), seconds=time.perf_counter() - t0)

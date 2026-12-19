@@ -318,11 +318,51 @@ def _interp3(lut: np.ndarray, rng, x: np.ndarray) -> np.ndarray:
     return out.reshape(*np.shape(x)[:-1], lut.shape[-1])
 
 
-def print_image(neg_dye_amounts: np.ndarray, printer: Printer, rows_per_chunk: int = 256) -> np.ndarray:
+# --------------------------------------------------------------------------- viewing conditions
+
+
+@dataclass(frozen=True)
+class Viewing:
+    """How the projected print is seen, carried over to the display.
+
+    flare:          veiling light on the screen as a fraction of the white (lens flare and
+                    room reflections), in the projector's colour; the print's own black
+                    then sits at about ``flare`` of white instead of 10^-D-max.
+    surround_gamma: exponent on luminance (relative to white) that carries the image from a
+                    dark theatre to the display's surround, at constant chromaticity. In a
+                    dark surround the same image looks lower in contrast, so a display in a
+                    lit room needs less contrast for the same appearance (< 1).
+    """
+
+    flare: float = 0.0
+    surround_gamma: float = 1.0
+    name: str = "custom"
+
+    def apply(self, xyz: np.ndarray, white_xyz) -> np.ndarray:
+        w = np.asarray(white_xyz, float)
+        x = xyz / w[1]
+        if self.flare:
+            x = (x + self.flare * w / w[1]) / (1.0 + self.flare)
+        if self.surround_gamma != 1.0:
+            y = np.maximum(x[..., 1:2], 1e-12)
+            x = x * y ** (self.surround_gamma - 1.0)
+        return x * w[1]
+
+
+# Priors (not on the sheets). Flare: film projection in a theatre, typically ~0.5% of white.
+# Surround: CIECAM02 (CIE 159:2004) surround exponents c = 0.525 (dark) and 0.59 (dim); equal
+# lightness J ∝ A^(c·z) gives A_dim = A_dark^(0.525 / 0.59) = A^0.89, carried to luminance.
+THEATRE = Viewing(0.0, 1.0, "theatre")  # the print as projected, no flare (Step 14 checkpoint)
+SCREEN = Viewing(0.005, 0.525 / 0.59, "screen")  # a projected print, seen on a display in a dim room
+
+
+def print_image(neg_dye_amounts: np.ndarray, printer: Printer, rows_per_chunk: int = 256,
+                viewing: Viewing = THEATRE) -> np.ndarray:
     """Linear display RGB (sRGB primaries, D65; the print's D-min = 1) for negative dye
-    amounts per pixel (h, w, 3), through the printer and xenon projection."""
+    amounts per pixel (h, w, 3), through the printer, xenon projection and ``viewing``."""
     neg, prn = _neg_lut(), _print_lut()
-    m = display_matrix(print_white_xyz())
+    white = print_white_xyz()
+    m = display_matrix(white)
     t = np.asarray(printer.lights_log_e)
     xt, ct = tone_table()
     out = np.empty(neg_dye_amounts.shape, np.float32)
@@ -331,5 +371,7 @@ def print_image(neg_dye_amounts: np.ndarray, printer: Printer, rows_per_chunk: i
         le = _interp3(neg, NEG_RANGE, c) + t
         cp = np.stack([np.interp(le[..., k], xt, ct[:, k]) for k in range(3)], axis=-1)
         xyz = 10.0 ** _interp3(prn, PRINT_RANGE, cp)
+        if viewing is not THEATRE:
+            xyz = viewing.apply(xyz, white)
         out[r:r + rows_per_chunk] = xyz @ m.T
     return out

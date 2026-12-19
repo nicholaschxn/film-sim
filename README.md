@@ -291,8 +291,11 @@ print film, and the print is projected:
 - **Print.** 2383's dye amounts come from an exact inversion of its Status A curves
   (ISO 5-3, transcribed from the public ANSI copy), so the print's tone needs no fit.
 - **Projection.** The print is viewed under a xenon lamp and converted to the display,
-  with the print's clear film as white. Projected prints are darker and softer than
-  scans: mid-grey lands at 11% of white rather than 18%. `--scan` gives a simple
+  with the print's clear film as white. By default it's adapted for a screen in a normal
+  room: a projector's slight flare lifts the blacks, and the contrast is softened the way
+  a dark theatre makes it look (CIECAM02 dark → dim surround). `--view theatre` gives the
+  bare print. Projected prints are still darker and more contrasty than scans: mid-grey
+  lands at 15% of white rather than 18%. `--scan` gives a simple
   grey-balanced scan of the negative instead. `--grade` adds an automatic lab-scanner
   grade on top: levels from the photo and a gentle S-curve, the in-between look of
   stills photographers' VISION3 scans. It models the scanner operator, not the film.

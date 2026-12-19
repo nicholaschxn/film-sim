@@ -149,8 +149,13 @@ def test_pipeline_grey_frame_prints_lad_grey(tmp_path):
 
     out = tifffile.imread(tmp_path / "g.tif") / 65535.0
     lin = np.where(out <= 0.04045, out / 12.92, ((out + 0.055) / 1.055) ** 2.4)
-    np.testing.assert_allclose(lin.mean(axis=(0, 1)), 0.112, atol=0.004)
-    assert rep.printer["timing"] == "scene"
+    expect = ((0.112 + p23.SCREEN.flare) / (1 + p23.SCREEN.flare)) ** p23.SCREEN.surround_gamma  # default view
+    np.testing.assert_allclose(lin.mean(axis=(0, 1)), expect, atol=0.004)
+    assert rep.printer["timing"] == "scene" and rep.printer["viewing"]["name"] == "screen"
+    pc.develop(img, tmp_path / "t.tif", grain=False, film_long_edge_mm=2.0, viewing=p23.THEATRE, log=lambda *a: None)
+    out = tifffile.imread(tmp_path / "t.tif") / 65535.0
+    lin = np.where(out <= 0.04045, out / 12.92, ((out + 0.055) / 1.055) ** 2.4)
+    np.testing.assert_allclose(lin.mean(axis=(0, 1)), 0.112, atol=0.004)  # the bare print
 
 
 def test_scan_output_puts_grey_at_18_percent(tmp_path):
@@ -202,3 +207,35 @@ def test_graded_crop_matches_full_frame(scene, tmp_path):
     assert rep.grade["strength"] == 0.5
     with pytest.raises(ValueError):
         pc.develop(scene, tmp_path / "x.tif", grain=False, grade=0.5, log=lambda *a: None)  # print + grade
+
+
+# --------------------------------------------------------------------------- viewing
+
+
+def test_viewing_keeps_white_and_chromaticity_and_lifts_black():
+    white = p23.print_white_xyz()
+    v = p23.SCREEN
+    np.testing.assert_allclose(v.apply(white, white), white, rtol=1e-12)  # white stays white
+    proc = pc.make_process()
+    c = pc.printer_for(proc).print_dye_amounts(pc.grey_dye_amounts(proc, stops=np.array([-6.0, -2.0, 0.0, 2.0])))
+    xyz = p23.print_xyz(c)
+    seen = v.apply(xyz, white)
+    xy = lambda a: a[..., :2] / a.sum(-1, keepdims=True)  # noqa: E731
+    # surround alone keeps chromaticity exactly
+    s = p23.Viewing(0.0, 0.9).apply(xyz, white)
+    np.testing.assert_allclose(xy(s), xy(xyz), atol=1e-12)
+    y = seen[:, 1] / white[1]
+    assert y[0] > 0.9 * v.flare ** v.surround_gamma  # the print's black now sits near the flare
+    assert np.all(np.diff(y) > 0)  # order kept
+    np.testing.assert_allclose(p23.THEATRE.apply(xyz, white), xyz)
+
+
+def test_print_image_viewing_matches_direct():
+    proc = pc.make_process()
+    printer = pc.printer_for(proc)
+    neg = pc.grey_dye_amounts(proc, stops=np.array([-3.0, 0.0, 3.0]))
+    white = p23.print_white_xyz()
+    m = p23.display_matrix(white)
+    direct = p23.SCREEN.apply(p23.print_xyz(printer.print_dye_amounts(neg)), white) @ m.T
+    lut = p23.print_image(neg[:, None, :], printer, viewing=p23.SCREEN)[:, 0, :]
+    np.testing.assert_allclose(lut, direct, rtol=5e-3)

@@ -628,6 +628,17 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     Δuv 0.001 for 3200–8000 K, so the data barely constrain it. For the display:
     Bradford from print D-min to D65 (this sets D-min Y = 1), then sRGB. Mid-grey (LAD)
     lands at linear 0.112, darker than a scan's 0.18, as a projected print is.
+  - **Viewing (`--view screen|theatre`, default screen):** `print_2383.Viewing` carries the
+    projected print to a display in XYZ, at constant chromaticity. Two priors:
+    - flare 0.5% of white in the projector's colour (typical theatre lens flare and room
+      reflections), which lifts the print's black from about 10^−4 to about 0.5% of white;
+    - surround exponent 0.525 / 0.59 = 0.89 on luminance. This is CIECAM02's dark → dim
+      surround (CIE 159:2004): equal J needs A_dim = A_dark^(c_dark / c_dim).
+
+    LAD then lands at linear 0.15 rather than 0.112. `THEATRE` is the bare print; the
+    Step 14 checkpoint (print densities) doesn't depend on viewing. `--flare` and
+    `--surround-gamma` override the values. Dusk foregrounds stay dark: this is still a
+    print. `--grade` is for open shadows.
   - **Lookup tables:** 49³ trilinear tables over negative dye amounts → log10 τ and
     print dye amounts → log10 XYZ, built on 1 nm grids. The 2 nm grids gave 0.006 log
     error, which came from the wavelength step, not the grid; now the max is 0.0004 /
