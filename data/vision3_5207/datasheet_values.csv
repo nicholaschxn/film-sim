@@ -1,0 +1,21 @@
+# source: KODAK Publication H-1-5207, "KODAK VISION3 250D Color Negative Film 5207 / 7207", March 2022 (revised 3-22)
+# scalar values transcribed from the datasheet text and tables (not graphs)
+name,value,unit,conditions,page
+exposure_index_daylight_5500k,250,ISO/ASA,"no filter; for incident or reflected meters, average subjects or an 18% grey card",1
+exposure_index_metal_halide,250,ISO/ASA,"no filter (light-source table)",2
+exposure_index_hmi,250,ISO/ASA,"no filter (light-source table)",2
+exposure_index_tungsten_3200k,64,ISO/ASA,"with KODAK WRATTEN 2 Optical Filter 80A",1
+exposure_index_tungsten_3000k,64,ISO/ASA,"with WRATTEN 2 80A (light-source table)",2
+exposure_index_fluorescent_warm_white,125,ISO/ASA,"with CC20M + CC05R; starting-point recommendation",2
+exposure_index_fluorescent_cool_white,100,ISO/ASA,"with CC40B; starting-point recommendation",2
+exposure_index_fluorescent_unknown,125,ISO/ASA,"with CC20M + CC10B when the lamp type is unknown",2
+color_balance_k,5500,K,"daylight",1
+exposure_table_fc_at_f2,20,footcandles,"24 fps, 180-degree shutter; average subjects (f/1.4 10 fc ... f/16 1250 fc, doubling per stop); the sheet heads it 'Daylight Illumination' and labels the table 'for tungsten light'",2
+reciprocity_no_correction_min_s,0.001,s,"no filter or exposure correction needed from 1/1000 s ...",2
+reciprocity_no_correction_max_s,1,s,"... to 1 s",2
+process,ECN-2,,"KODAK Publication H-24.07, Module 7",2
+base,acetate with rem-jet backing,,"acetate safety base with rem-jet backing (this March 2022 revision)",1
+sensitometry_exposure_time_s,0.02,s,"1/50 s, 5500 K daylight (sensitometric curves)",3
+spectral_sensitivity_exposure_time_s,0.02,s,"effective exposure 0.02 s; density 0.2 above D-min",4
+granularity_aperture_um,48,um,"diffuse rms granularity read with a microdensitometer",3
+lad_print_density,1.0,density,"LAD patch printed to a neutral grey of 1.0 visual density on print films",2
