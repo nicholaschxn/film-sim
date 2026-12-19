@@ -14,8 +14,8 @@
 4. **Output**:
    * ``"print"`` (default): printed on 2383 by ``print_2383`` (printer lamp, printer lights
      from the LAD patch, xenon projection, the print's D-min as white), seen as on a
-     display in a dim room (``print_2383.SCREEN``: 0.5% projection flare, CIECAM02 dark →
-     dim surround), or bare (``THEATRE``);
+     display in a dim room (``print_2383.SCREEN``: CIECAM02 dark → dim surround, no
+     flare, so blacks stay black), or bare (``THEATRE``);
    * ``"scan"``: a simple scanner: each Status M channel inverted like Step 6's B&W scan,
      the grey (timed like the print) at 18% in every channel, film channels used directly
      as sRGB channels. ``grade`` adds an automatic lab-scanner grade (``Grade``: levels
@@ -235,8 +235,8 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
             jpeg_path=None, strip_rows: int = 256, log=print) -> ColourReport:
     """Develop ``img`` on 5219, print it on 2383 (or scan it) and write a 16-bit RGB TIFF.
 
-    viewing: how the print is seen (``print_2383.SCREEN`` by default: projection flare and
-    the dark theatre carried to a dim room; ``THEATRE`` is the bare print).
+    viewing: how the print is seen (``print_2383.SCREEN`` by default: the dark theatre
+    carried to a dim room, no flare; ``THEATRE`` is the bare print).
     grade: with ``output="scan"``, an automatic lab-scanner grade of this S-curve strength
     (0..1; see ``Grade``), or None for the plain scan.
     """

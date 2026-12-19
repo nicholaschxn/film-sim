@@ -74,9 +74,11 @@ def main(argv=None):
     colour.add_argument("--print-points", type=_points, default=(0.0, 0.0, 0.0),
                         help="printer-light trims, one number or B,G,R (+ = more light = darker; 1 point = 0.025 log E)")
     colour.add_argument("--view", choices=("screen", "theatre"), default="screen",
-                        help="how the print is seen: screen (default; projection flare and the dark theatre "
-                             "carried to a dim room) or theatre (the bare print, darker shadows)")
-    colour.add_argument("--flare", type=float, default=None, help="override the screen view's flare (fraction of white)")
+                        help="how the print is seen: screen (default; the dark theatre carried to a dim room, "
+                             "blacks stay black) or theatre (the bare print, darker shadows)")
+    colour.add_argument("--flare", type=float, nargs="?", const=0.005, default=None,
+                        help="add projection flare, a fraction of white (alone: 0.005, a typical theatre); "
+                             "lifts blacks to grey")
     colour.add_argument("--surround-gamma", type=float, default=None,
                         help="override the screen view's surround exponent (1 = none)")
     colour.add_argument("--one-light", action="store_true",

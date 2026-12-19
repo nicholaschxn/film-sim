@@ -349,11 +349,13 @@ class Viewing:
         return x * w[1]
 
 
-# Priors (not on the sheets). Flare: film projection in a theatre, typically ~0.5% of white.
-# Surround: CIECAM02 (CIE 159:2004) surround exponents c = 0.525 (dark) and 0.59 (dim); equal
-# lightness J ∝ A^(c·z) gives A_dim = A_dark^(0.525 / 0.59) = A^0.89, carried to luminance.
+# Surround (a prior, not on the sheets): CIECAM02 (CIE 159:2004) surround exponents
+# c = 0.525 (dark) and 0.59 (dim); equal lightness J ∝ A^(c·z) gives A_dim = A_dark^(0.525 / 0.59)
+# = A^0.89, carried to luminance. The screen view has no flare by default, so blacks stay black
+# (a choice; real theatre projection adds roughly 0.5% of white, e.g. ``Viewing(0.005, ...)``).
 THEATRE = Viewing(0.0, 1.0, "theatre")  # the print as projected, no flare (Step 14 checkpoint)
-SCREEN = Viewing(0.005, 0.525 / 0.59, "screen")  # a projected print, seen on a display in a dim room
+SCREEN = Viewing(0.0, 0.525 / 0.59, "screen")  # a projected print, seen on a display in a dim room
+PROJECTION_FLARE = 0.005  # typical theatre flare, for --flare
 
 
 def print_image(neg_dye_amounts: np.ndarray, printer: Printer, rows_per_chunk: int = 256,

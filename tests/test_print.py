@@ -214,8 +214,9 @@ def test_graded_crop_matches_full_frame(scene, tmp_path):
 
 def test_viewing_keeps_white_and_chromaticity_and_lifts_black():
     white = p23.print_white_xyz()
-    v = p23.SCREEN
+    v = p23.Viewing(p23.PROJECTION_FLARE, p23.SCREEN.surround_gamma)
     np.testing.assert_allclose(v.apply(white, white), white, rtol=1e-12)  # white stays white
+    np.testing.assert_allclose(p23.SCREEN.apply(np.zeros(3), white), 0.0)  # default screen view: black stays black
     proc = pc.make_process()
     c = pc.printer_for(proc).print_dye_amounts(pc.grey_dye_amounts(proc, stops=np.array([-6.0, -2.0, 0.0, 2.0])))
     xyz = p23.print_xyz(c)
