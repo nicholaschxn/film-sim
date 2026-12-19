@@ -78,6 +78,8 @@ filmsim/render_colour.py three-layer rendering (reference or MLX per layer)
 filmsim/halation.py   halation from the film base (rem-jet / removed)
 filmsim/interlayer.py interlayer (DIR) inhibition between colour layers
 filmsim/develop_colour.py colour chain: spread → halation → adjacency → interlayer → dyes
+filmsim/print_2383.py  printing on 2383: printer, print tone, xenon viewing, display
+filmsim/pipeline_colour.py RAW → 5219 → 2383 print (or scan) → sRGB TIFF
 filmsim/measure.py    density, granularity, MTF measurement
 tests/                pytest
 notebooks/            calibration plots
@@ -595,3 +597,68 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     use it; whether it becomes the default is open.
   - **Checkpoint:** defaults leave the neutral curves at B 0.022 / G 0.011 / R 0.009 D
     worst error (unchanged); rem-jet removed: R 0.022; preset: unchanged (neutral).
+- **Printing on 2383 (Step 14, 2026-12-19):** `filmsim/print_2383.py`,
+  `filmsim/pipeline_colour.py`, `develop.py --stock 5219`; checked by
+  `scripts/print_5219.py` (writes `docs/images/step14_print.png`) and `tests/test_print.py`.
+  - **Status A:** ISO 5-3 Table 3, transcribed by `scripts/transcribe_status_m.py`
+    (now both tables; one value is printed "2.383", so the regex takes `,` or `.`). The
+    files are `data/densitometry/status_a*.csv`; `densitometry.status_a(D, wl)`.
+  - **2383 D-min (data finding):** Kodak's visual neutral reads 1.000 visual density, but
+    it is a total density: visual neutral − Σ dyes ≈ 0.07 D flat (0.11 blue), whose
+    Status A (0.097 / 0.076 / 0.069) matches the curves' D-min. So D-min(λ) = that
+    difference, smoothed over 15 nm.
+  - **Print tone (no fit):** at each log E the three Status A curves are inverted
+    exactly into dye amounts (`tone_table`, error 1e-15); curves are held flat below
+    their first point. Toe dye amounts can dip slightly (cross-absorption).
+  - **Printer:** τ_k = ∫ L T_neg S_k / ∫ L S_k over 400–720 nm (ISO printing density),
+    with L a 3200 K lamp prior and S_k 2383's sensitivity at D 1.0. The layer log
+    exposure is log τ_k + t_k (lights), and 1 printer point = 0.025 log E.
+  - **Printer lights (decided):** solved so a grey at the meter reading prints neutral
+    (a* = b* = 0 against the print's D-min under xenon) at visual density 1.0. 3200 K
+    gives the LAD lights [1.802, 1.962, 1.862].
+    - **Default: timed to the scene**, as a colour timer would: the grey is lit by the
+      as-shot CCT (blackbody) through the camera filter. It goes through the whole effect
+      chain, because interlayer inhibition is zero only for a 3200 K grey (missing this
+      gave a blue cast with the preset).
+    - `--one-light` uses the LAD lights. Daylight unfiltered then prints strongly blue
+      (B +1.37 stops vs R −0.52).
+    - Timing ignores `ev`, so `ev` acts as an exposure error, as in the B&W scan.
+    - Daylight is +7 / +2 / −3 points from the LAD lights (+12 B with the preset).
+  - **Viewing:** xenon = 6500 K blackbody prior. Kodak's visual neutral is neutral within
+    Δuv 0.001 for 3200–8000 K, so the data barely constrain it. For the display:
+    Bradford from print D-min to D65 (this sets D-min Y = 1), then sRGB. Mid-grey (LAD)
+    lands at linear 0.112, darker than a scan's 0.18, as a projected print is.
+  - **Lookup tables:** 49³ trilinear tables over negative dye amounts → log10 τ and
+    print dye amounts → log10 XYZ, built on 1 nm grids. The 2 nm grids gave 0.006 log
+    error, which came from the wavelength step, not the grid; now the max is 0.0004 /
+    0.0008. Printing 1 MP takes 0.3 s.
+  - **Scan (`--scan`):** each Status M channel goes through a Step 6 `ScanCurve` (γ = the
+    channel slope over ±0.5 log E around grey), grey-balanced like the print. Film
+    channels are used as sRGB channels.
+  - **Pipeline:** strips carry real neighbours: effects margin (spreads + interlayer)
+    plus crystal reach. Halation (kernel ~3 mm) is computed once over the whole frame on
+    a ~20 µm grid (block means; bilinear back, light only), skipping the ≤ 7 µm scatter
+    on that grid. Crops match the frame to ±1 code value (FFT rounding).
+    `layers.layer_exposure_maps(binning=n)` averages camera pixels before the lookup.
+  - **Checkpoint results:**
+    - LAD prints at visual density 1.0000, a* = b* = 0;
+    - 3200 K grey scale: C* < 1.5 from −6 stops to grey;
+    - above grey it drifts warm to C* 5.7 at +2 stops (b* ≈ +4), then 2.7 at +4. Even
+      with exactly parallel negative printing densities it stays (b* +3.9 at +2), so it
+      comes from 2383's toe curves (~0.03 D, two pixels of that graph). Recorded, not
+      tuned;
+    - photos look believable (`docs/images/step14_prints.jpg`; only the user's own
+      photos, small JPEGs).
+  - **Interlayer default (open):** with the preset, skies and colours are clearly richer.
+    Without it they look flat and greyish. Still off by default, pending the user's
+    review.
+  - **Speed:** no grain (`--preview` / `--no-grain`), binned 4 × 4: ~10 s per photo.
+    Grain on MLX: ~38 s per MP at 4.46 µm/px (lattice 32), so ~30 min for a full 48 MP
+    frame. Time per frame is set by film area (crystal count), so binning barely helps
+    (4 × 4: ~250 s/MP × 3 MP).
+  - **Known limitations (for Step 15):**
+    - the 32 × 32 lattice cap is coarser than the resolving pitch (0.068 µm) above
+      ~2 µm/px, which inflates grain;
+    - spectra are formed from pixel-mean dye amounts;
+    - no print grain or print MTF;
+    - colour grain needs a statistical preview like the B&W one.

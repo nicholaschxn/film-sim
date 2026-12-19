@@ -5,8 +5,8 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 13,
-> interlayer effects and halation (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 14,
+> printing on 2383 (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -31,7 +31,10 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   (Step 12);
 > - halation (the red glow of CineStill-style film without its rem-jet backing) and
 >   interlayer effects between the colour layers, as adjustable physical models; the
->   defaults leave Kodak's curves unchanged (Step 13).
+>   defaults leave Kodak's curves unchanged (Step 13);
+> - `develop.py --stock 5219` exposes a RAW photo onto the colour negative and prints it
+>   on 2383 for a projector-style image; a grey card prints neutral at Kodak's aim
+>   density (Step 14).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -268,6 +271,44 @@ priors:
   mismatch between two of Kodak's graphs (narrow-band vs. white-light speed): strong
   inhibition of blue, moderate of green, none of red. It is off by default.
 
+### Colour: printing on 2383
+
+![Four photos printed on simulated 2383: defaults, interlayer preset, and a simple scan](docs/images/step14_prints.jpg)
+
+```bash
+python develop.py raw/photo.dng --stock 5219 --preview --jpeg   # no grain, binned 4 x 4: ~10 s
+python develop.py raw/photo.dng --stock 5219 --jpeg             # every dye cloud: ~30 min at 48 MP
+```
+
+The colour negative isn't viewed directly. As in cinema, it is printed onto 2383
+print film, and the print is projected:
+- **Printer.** The negative's dyes filter a tungsten printer lamp, and that light
+  exposes the print's three layers through 2383's own spectral sensitivity. Printer
+  lights are set the way a lab sets them, from Kodak's LAD patch: an 18% grey card
+  prints neutral at visual density 1.0. By default the print is timed to the scene's
+  light, as a colour timer would. With `--one-light`, daylight prints blue on this
+  tungsten film. `--print-points` trims the lights.
+- **Print.** 2383's dye amounts come from an exact inversion of its Status A curves
+  (ISO 5-3, transcribed from the public ANSI copy), so the print's tone needs no fit.
+- **Projection.** The print is viewed under a xenon lamp and converted to the display,
+  with the print's clear film as white. Projected prints are darker and softer than
+  scans: mid-grey lands at 11% of white rather than 18%. `--scan` gives a simple
+  grey-balanced scan of the negative instead.
+- **Interlayer.** The middle row adds the interlayer preset: skies and colours come out
+  noticeably richer. Whether it should be the default is an open question.
+
+![Rendered colour grain vs. mean dyes on a full-resolution crop](docs/images/step14_grain_crop.jpg)
+
+![Step 14 checks: grey scale through negative and print, neutrality, 2383 curves and D-min](docs/images/step14_print.png)
+
+- **Checks.** The LAD patch prints at visual density 1.000, exactly neutral (a). Greys
+  print within C* 1.5 of neutral from the shadows up to mid-grey. Above it they drift
+  warm, up to C* 5.7 at +2 stops (b). That drift persists even with a perfectly neutral
+  negative, so it comes from the print's toe on Kodak's small 2383 graph: about 0.03 D,
+  two pixels. It is recorded, not tuned away.
+- **2383 data (c, d).** The curves are reproduced exactly. Kodak's "visual neutral" turns
+  out to include the print's base density, which gives its D-min spectrum.
+
 ## Setup
 
 ```bash
@@ -294,7 +335,7 @@ Kodak's technical data sheets are not redistributed here; each digitized curve i
 
 - KODAK WRATTEN 2 No. 85-series filters: spectral transmittance sheet
   (read in [`data/filters/`](data/filters/README.md))
-- ISO Status M densitometry: ANSI/ISO 5-3-1995, Table 4, from the
+- ISO Status M and Status A densitometry: ANSI/ISO 5-3-1995, Tables 4 and 3, from the
   [public copy](https://law.resource.org/pub/us/cfr/ibr/001/aimm.it2.18.1996.pdf)
   (transcribed in [`data/densitometry/`](data/densitometry/README.md))
 
