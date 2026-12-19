@@ -103,3 +103,67 @@ def test_develop_preview_strips_and_crops_match(tmp_path: Path):
     np.testing.assert_array_equal(tifffile.imread(tmp_path / "strips.tif"), a)
     pipeline.develop(img, tmp_path / "crop.tif", crop=(30, 25, 20, 15), strip_rows=4, **kw)
     np.testing.assert_array_equal(tifffile.imread(tmp_path / "crop.tif"), a[25:40, 30:50])
+
+
+# --------------------------------------------------------------------------- Step 15: box pixels, colour
+
+
+def test_box_aperture_is_the_lattice_limit():
+    """Box-aperture pixel covariance equals the lattice formula as L grows (L = 96 here)."""
+    le = model.log_exposure_for_net_density(1.0, STOCK, T_DEV)
+    p = 4.46
+    _, box = preview.pixel_covariance(le, STOCK, T_DEV, p, None)
+    _, lat = preview.pixel_covariance(le, STOCK, T_DEV, p, 96)
+    R, RL = box.shape[0] // 2, lat.shape[0] // 2
+    assert box[R, R] == pytest.approx(lat[RL, RL], rel=2e-3)
+    assert box[R, R + 1] == pytest.approx(lat[RL, RL + 1], rel=5e-3)
+    assert box[R + 1, R + 1] == pytest.approx(lat[RL + 1, RL + 1], rel=2e-2)
+
+
+def test_crop_kernels_keeps_unit_energy():
+    yy, xx = np.mgrid[-3:4, -3:4]
+    k = np.exp(-(xx**2 + yy**2) / 1.2)[None]  # rings 2-3 carry < 1e-3 of the energy
+    k = k / np.sqrt(np.sum(k**2))
+    c = preview.crop_kernels(k, tol=1e-3)
+    assert c.shape == (1, 5, 5) or c.shape == (1, 3, 3)
+    assert np.sum(c**2) == pytest.approx(1.0)
+    np.testing.assert_allclose(c[0] / c[0].max(), (k[0] / k[0].max())[3 - c.shape[1] // 2:4 + c.shape[1] // 2,
+                                                                      3 - c.shape[1] // 2:4 + c.shape[1] // 2])
+
+
+@pytest.fixture(scope="module")
+def colour_stock():
+    from filmsim import develop_colour as dc
+
+    return dc.load_5219().stock
+
+
+@pytest.mark.parametrize("le", [-2.5, -1.6, -0.5])
+def test_colour_preview_matches_each_layers_statistics(colour_stock, le):
+    """Per layer: mean transmittance and box-pixel variance of the colour preview match the
+    Boolean model; dye amounts follow render_colour's convention."""
+    from filmsim import render_colour as rc
+
+    p, n = 6.0, 256
+    r = rc.render(np.full(3, 10.0**le), colour_stock, p, shape=(n, n), seed=3, backend="preview", lattice=None)
+    for k, layer in enumerate(colour_stock.layers):
+        t = r.layer_transmittance[..., k].astype(float)
+        T0, cov = preview.pixel_covariance(le, layer, colour_stock.time_min, p, None,
+                                           reach_um=preview.box_reach_um(layer, colour_stock.time_min))
+        R = cov.shape[0] // 2
+        want_d = float(model.density(np.array([le]), layer, colour_stock.time_min)[0])
+        assert -np.log10(t.mean()) == pytest.approx(want_d, abs=2e-3)
+        tg = t / 10.0 ** -layer.development(colour_stock.time_min).base_fog_density
+        assert tg.var() == pytest.approx(cov[R, R], rel=0.03)
+    np.testing.assert_allclose(r.dye_amounts, -np.log10(r.layer_transmittance) - colour_stock.fog_grain_amounts(),
+                               atol=1e-6)
+
+
+def test_colour_preview_layers_are_independent(colour_stock):
+    from filmsim import render_colour as rc
+
+    r = rc.render(np.full(3, 10.0**-1.6), colour_stock, 6.0, shape=(256, 256), seed=1, backend="preview",
+                  lattice=None)
+    x = r.dye_amounts - r.dye_amounts.mean(axis=(0, 1))
+    corr = np.corrcoef(x.reshape(-1, 3).T)
+    assert np.max(np.abs(corr[np.triu_indices(3, 1)])) < 0.02

@@ -214,3 +214,24 @@ def test_colour_pipeline_grain_crop_matches_full_frame(tmp_path):
     crop = tifffile.imread(tmp_path / "crop.tif").astype(int)
     assert np.abs(full[9:29, 10:34] - crop).max() <= 1
     assert full.std() > 0
+
+
+@pytest.mark.parametrize("le", [-3.0, -1.6, 0.0])
+def test_colour_preview_matches_mlx_grain(colour_stock, le):
+    """Step 15: per layer, the statistical preview (box pixels) has the pixel variance and
+    48 µm granularity of MLX renders at a resolving lattice (2 µm/px, L = 30: 0.067 µm)."""
+    from filmsim import preview, render_colour
+
+    p, n = 2.0, 384
+    kw = dict(shape=(n, n), seed=900)
+    mlx = render_colour.render(np.full(3, 10.0**le), colour_stock, p, lattice=30, **kw)
+    pre = render_colour.render(np.full(3, 10.0**le), colour_stock, p, backend="preview", lattice=None, **kw)
+    for k, layer in enumerate(colour_stock.layers):
+        a = mlx.layer_transmittance[..., k].astype(float)
+        b = pre.layer_transmittance[..., k].astype(float)
+        assert b.var() / b.mean() ** 2 == pytest.approx(a.var() / a.mean() ** 2, rel=0.06)
+        ga = measure.aperture_granularity(a, p)
+        gb = measure.aperture_granularity(b, p)
+        want = model.rms_granularity_at(le, layer, colour_stock.time_min)
+        for g in (ga, gb):
+            assert g.sigma_d == pytest.approx(want, abs=4 * g.stderr + 0.015 * want)

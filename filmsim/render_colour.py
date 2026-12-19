@@ -73,14 +73,18 @@ def render(exposure, stock: colour.ColourStock, pixel_um: float, shape: tuple[in
 
     exposure: (H, W, 3) layer exposures (B, G, R) in 3200 K-equivalent lux-s at pixel
               centres, or three scalars (a uniform patch) with ``shape``.
-    backend:  "mlx" (Metal, default lattice sampling) or "ref" (NumPy reference; pass
-              ``sampling="lattice", lattice=L`` to match the GPU).
+    backend:  "mlx" (Metal, default lattice sampling), "ref" (NumPy reference; pass
+              ``sampling="lattice", lattice=L`` to match the GPU) or "preview" (Step 15:
+              statistical grain with each layer's exact pixel covariance; ``lattice=None``
+              for box-aperture pixels, see ``preview``).
     Other arguments are passed to the backend's ``render``.
     """
     if backend == "mlx":
         from . import render_mlx as backend_mod
     elif backend == "ref":
         backend_mod = render_ref
+    elif backend == "preview":
+        from . import preview as backend_mod
     else:
         raise ValueError(f"unknown backend {backend!r}")
     e = np.asarray(exposure, float)
