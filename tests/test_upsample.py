@@ -85,3 +85,15 @@ def test_node_fits_fail_only_outside_real_surface_colours(up):
     assert bad.mean() < 0.05
     rgb = up.node_rgb()[bad]
     assert (rgb.min(axis=-1) < 0.05).all()  # all on the gamut's edge (a minor channel near 0)
+
+
+def test_disk_cache_is_bit_identical(tmp_path, monkeypatch):
+    """Step 15: a table loaded from the disk cache equals the fitted one exactly."""
+    monkeypatch.setenv("FILMSIM_CACHE_DIR", str(tmp_path))
+    fresh = upsample.for_blackbody.__wrapped__(4000.0)
+    assert len(list(tmp_path.glob("upsample_4000K_*.npz"))) == 1
+    loaded = upsample.for_blackbody.__wrapped__(4000.0)
+    for name in ("illuminant", "wavelengths", "rgb_from_xyz", "coeffs", "residual_de", "grid"):
+        np.testing.assert_array_equal(getattr(loaded, name), getattr(fresh, name))
+    monkeypatch.setenv("FILMSIM_CACHE_DIR", "0")
+    assert upsample.cache_dir() is None

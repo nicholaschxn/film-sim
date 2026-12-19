@@ -30,8 +30,11 @@ Colours that no reflectance can produce (near the spectral locus) get the closes
 
 from __future__ import annotations
 
+import hashlib
+import os
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -251,7 +254,50 @@ def build(illuminant, wl=WAVELENGTHS, n: int = GRID_N, primaries_xy=REC2020_XY) 
     return up
 
 
+def cache_dir() -> Path | None:
+    """Folder for fitted tables: $FILMSIM_CACHE_DIR, else ~/.cache/film-sim; "" or "0"
+    turns the disk cache off."""
+    d = os.environ.get("FILMSIM_CACHE_DIR")
+    if d in ("", "0"):
+        return None
+    return Path(d) if d else Path.home() / ".cache" / "film-sim"
+
+
+def _cache_key(illuminant, wl, n) -> str:
+    """Hash of everything the fit depends on: the illuminant, wavelengths, CMFs, grid size
+    and this module's source (any code change refits)."""
+    h = hashlib.sha256()
+    for a in (illuminant, wl, spectral.cmf_xyz(wl), np.asarray(REC2020_XY, float)):
+        h.update(np.ascontiguousarray(a, np.float64).tobytes())
+    h.update(str(n).encode())
+    h.update(Path(__file__).read_bytes())
+    return h.hexdigest()[:24]
+
+
 @lru_cache(maxsize=8)
 def for_blackbody(cct_k: float, n: int = GRID_N) -> Upsampler:
-    """Cached table for a blackbody illuminant (CCT rounded to 10 K by the caller)."""
-    return build(illuminant_spd(cct_k), WAVELENGTHS, n)
+    """Table for a blackbody illuminant (CCT rounded to 50 K by the caller), cached in
+    memory and on disk (``cache_dir``): a fit takes about 5 s, a load a few ms. The stored
+    coefficients are the fitted float64 values, so results are bit-identical either way."""
+    spd = illuminant_spd(cct_k)
+    folder = cache_dir()
+    path = folder / f"upsample_{cct_k:.0f}K_{_cache_key(spd, WAVELENGTHS, n)}.npz" if folder else None
+    if path is not None and path.exists():
+        try:
+            z = np.load(path)
+            up = Upsampler(**{k: z[k] for k in z.files})
+            if up.coeffs.shape == (3, n, n, 3):
+                return up
+        except (OSError, ValueError, TypeError, KeyError):
+            pass  # unreadable: refit and overwrite
+    up = build(spd, WAVELENGTHS, n)
+    if path is not None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp.npz")
+            np.savez(tmp, illuminant=up.illuminant, wavelengths=up.wavelengths, rgb_from_xyz=up.rgb_from_xyz,
+                     coeffs=up.coeffs, residual_de=up.residual_de, grid=up.grid)
+            os.replace(tmp, path)
+        except OSError:
+            pass  # read-only home etc.: keep the in-memory table only
+    return up
