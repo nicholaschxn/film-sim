@@ -1,15 +1,15 @@
-"""Step 12: fit each 5219 layer's spread to Kodak's R/G/B MTF and check it with rendered sine waves.
+"""Step 12: fit each colour layer's spread to Kodak's R/G/B MTF and check it with rendered sine waves.
 
 1. Fits filmsim.spread (scattering × adjacency) to each curve of
-   data/vision3_5219/mtf.csv and writes data/vision3_5219/mtf_fit.json.
+   data/<stock>/mtf.csv and writes data/<stock>/mtf_fit.json.
    Kodak measured Status M channels; each channel's density is mostly its own layer's
    dye (Status M Jacobian diagonal 0.85–0.90), so channel k's MTF is used as layer k's.
 2. Renders sine-wave exposures through each layer's spread on the GPU, at midscale
    (log E −1.6; the datasheet does not state a level), and measures them Kodak's way:
    slit-averaged transmittance → layer density → effective exposure → modulation.
-3. Plots datasheet, fits and rendered measurements: docs/images/mtf_5219.png.
+3. Plots datasheet, fits and rendered measurements: docs/images/mtf_<film>.png.
 
-Usage: python scripts/mtf_5219.py [--no-render | --plot-only]   (rendering needs MLX)
+Usage: python scripts/mtf_colour.py [--film 5219|5207] [--no-render | --plot-only]   (rendering needs MLX)
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from filmsim import colour, datasheet, develop_colour, fit_colour, measure, model, spread  # noqa: E402
+from filmsim import colour, datasheet, develop_colour, fit_colour, measure, model, spread, stocks  # noqa: E402
 
 LOG_E = -1.6  # mean exposure of the test patterns (midscale)
 MOD = 0.3
@@ -31,12 +31,15 @@ PIXEL_UM = 0.5
 HEIGHT_UM = 600.0
 FREQS = [2.5, 10, 25, 50, 80]  # whole number of 0.5 µm pixels per period
 SEEDS = (1, 2, 3)
-OUT_JSON = datasheet.DATA_DIR / "vision3_5219" / "mtf_fit.json"
-STOCK_JSON = datasheet.DATA_DIR / "vision3_5219" / "stock_fit.json"
+FILM = "5219"  # set by --film
+
+
+def out_json():
+    return stocks.get(FILM).data_dir / "mtf_fit.json"
 
 
 def load_mtf():
-    d = datasheet.load_csv(datasheet.DATA_DIR / "vision3_5219" / "mtf.csv")
+    d = datasheet.load_csv(stocks.get(FILM).data_dir / "mtf.csv")
     return {k: (np.asarray(d["frequency_cycles_per_mm"][d["layer"] == k], float),
                 np.asarray(d["response_percent"][d["layer"] == k], float) / 100) for k in colour.LAYERS}
 
@@ -49,21 +52,23 @@ def fit_all():
 
 
 def save(fits):
+    st = stocks.get(FILM)
+    light = {3200.0: "3200 K tungsten", 5500.0: "5500 K daylight"}[st.reference_cct]
     doc = {"model": "filmsim.spread per layer: MTF = sum_i w_i exp(-2 pi^2 s_i^2 f^2) * "
                     "(1 + a (1 - exp(-2 pi^2 s_a^2 f^2)))",
-           "fitted_to": "vision3_5219/mtf.csv (H-1-5219, Modulation-Transfer Function Curves, p.3)",
-           "conditions": "3200 K tungsten; ECN-2; Status M channels, used as the layers' MTFs",
-           "generated_by": "scripts/mtf_5219.py", "layers": {}}
+           "fitted_to": f"{st.directory}/mtf.csv (H-1-{FILM}, Modulation-Transfer Function Curves, p.3)",
+           "conditions": f"{light}; ECN-2; Status M channels, used as the layers' MTFs",
+           "generated_by": f"scripts/mtf_colour.py --film {FILM}", "layers": {}}
     for k, (sp, err) in fits.items():
         doc["layers"][k] = {"scatter_sigma_um": list(map(float, sp.scatter_sigma_um)),
                             "scatter_weight": list(map(float, sp.scatter_weight)),
                             "adjacency_gain": float(sp.adjacency_gain),
                             "adjacency_sigma_um": float(sp.adjacency_sigma_um), "fit_error": err}
-    OUT_JSON.write_text(json.dumps(doc, indent=2) + "\n")
+    out_json().write_text(json.dumps(doc, indent=2) + "\n")
 
 
-def load_spreads(path: Path = OUT_JSON) -> dict[str, spread.Spread]:
-    return dict(zip(colour.LAYERS, develop_colour.load_spreads(path)))
+def load_spreads(path: Path | None = None) -> dict[str, spread.Spread]:
+    return dict(zip(colour.LAYERS, develop_colour.load_spreads(path or out_json())))
 
 
 def measure_rendered(spreads, stock):
@@ -93,7 +98,10 @@ def measure_rendered(spreads, stock):
 
 
 COLOURS = {"B": "#3B6FD4", "G": "#2E9E5B", "R": "#D2453A"}
-FIG = REPO / "docs" / "images" / "mtf_5219.png"
+
+
+def fig_path():
+    return REPO / "docs" / "images" / f"mtf_{FILM}.png"
 
 
 def plot():
@@ -103,7 +111,7 @@ def plot():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    doc = json.loads(OUT_JSON.read_text())
+    doc = json.loads(out_json().read_text())
     spreads = load_spreads()
     rendered = doc.get("rendered_check", {}).get("response", {})
     fig, axes = plt.subplots(1, 3, figsize=(11, 3.8), sharey=True)
@@ -126,17 +134,20 @@ def plot():
     axes[0].set_yticks([5, 10, 20, 30, 50, 70, 100, 150, 200], ["5", "10", "20", "30", "50", "70", "100", "150", "200"])
     axes[0].set_ylabel("response (%)")
     axes[0].legend(fontsize=7.5, loc="lower left")
-    fig.suptitle("VISION3 500T 5219 MTF per layer, ECN-2", fontsize=11)
+    fig.suptitle(f"{stocks.get(FILM).name.replace('KODAK ', '')} MTF per layer, ECN-2", fontsize=11)
     fig.tight_layout()
-    fig.savefig(FIG, dpi=130)
-    print("wrote", FIG.relative_to(REPO))
+    fig.savefig(fig_path(), dpi=130)
+    print("wrote", fig_path().relative_to(REPO))
 
 
 def main():
+    global FILM
     ap = argparse.ArgumentParser()
+    ap.add_argument("--film", default="5219", choices=sorted(stocks.NEGATIVES))
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--plot-only", action="store_true", help="redraw the figure from mtf_fit.json")
     args = ap.parse_args()
+    FILM = args.film
     if args.plot_only:
         plot()
         return
@@ -147,13 +158,13 @@ def main():
               f"max {100 * err['max_rel_error']:.1f}%, rms {100 * err['rms_rel_error']:.1f}%")
     save(fits)
     if not args.no_render:
-        rendered = measure_rendered({k: v[0] for k, v in fits.items()}, fit_colour.from_json(STOCK_JSON))
-        doc = json.loads(OUT_JSON.read_text())
+        rendered = measure_rendered({k: v[0] for k, v in fits.items()}, fit_colour.from_json(develop_colour.stock_json(FILM)))
+        doc = json.loads(out_json().read_text())
         doc["rendered_check"] = {"log_exposure": LOG_E, "modulation": MOD, "pixel_um": PIXEL_UM,
                                  "seeds": list(SEEDS),
                                  "response": {k: {f"{f:g}": v for f, v in r.items()} for k, r in rendered.items()}}
-        OUT_JSON.write_text(json.dumps(doc, indent=2) + "\n")
-    print("wrote", OUT_JSON.relative_to(REPO))
+        out_json().write_text(json.dumps(doc, indent=2) + "\n")
+    print("wrote", out_json().relative_to(REPO))
     plot()
 
 

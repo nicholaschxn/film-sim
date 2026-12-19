@@ -11,8 +11,8 @@ Silicon (this Mac: Apple M1). A native Swift + Metal app comes later and reuses 
 prototype's Metal kernels.
 
 - **First stock:** EASTMAN DOUBLE-X Negative Film 5222 (B&W).
-- **Later:** KODAK VISION3 500T 5219 (color negative) printed to VISION Color Print
-  Film 2383.
+- **Then:** KODAK VISION3 500T 5219 (color negative) printed to VISION Color Print
+  Film 2383, and KODAK VISION3 250D 5207 (daylight color negative) on the same print.
 
 The repo is public and doubles as a portfolio project: keep the README clear enough
 for a reviewer to understand in two minutes, and update it at each checkpoint.
@@ -60,6 +60,7 @@ Stack: `mlx`, `numpy`, `scipy`, `rawpy`, `matplotlib`, `tifffile`, `pytest`.
 data/double_x_5222/   digitized curves as CSV + source notes (README.md)
 data/vision3_5219/    same for VISION3 500T 5219 (colour negative)
 data/vision_2383/     same for VISION 2383 (colour print)
+data/vision3_5207/    same for VISION3 250D 5207 (daylight colour negative)
 data/filters/         camera filters (WRATTEN 2 No. 85 series)
 data/densitometry/    ISO Status M spectral products (ISO 5-3)
 scripts/digitize_*.py datasheet digitizers (shared tools in digitize_common.py)
@@ -69,6 +70,7 @@ filmsim/grains.py     hashed grain generation
 filmsim/render_ref.py NumPy reference renderer
 filmsim/render_mlx.py MLX Metal renderer
 filmsim/pipeline.py   RAW → exposure → develop → scan
+filmsim/stocks.py     colour negative registry (product code → data, reference light, EI)
 filmsim/upsample.py   RGB → spectra (Jakob & Hanika 2019)
 filmsim/layers.py     three-layer colour exposure (5219)
 filmsim/densitometry.py Status M densities from spectra
@@ -121,6 +123,8 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
 13. **Interlayer effects and halation** (unfitted priors).
 14. **Printing on 2383** — neutral prints neutral; LAD prints at 1.0; `--stock 5219`.
 15. **Colour speed and preview.**
+16. **VISION3 250D 5207** — digitize, fit, wire up `--stock 5207` on the generalized
+    pipeline; checkpoint: EI 64 (3200 K + 80A) within ⅓ stop, the Steps 9–12 targets.
 
 ## Conventions to record here as they're decided
 
@@ -529,7 +533,7 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     - slow-sublayer threshold sds are now 3.0–4.8 (effective spreads, as in Step 11);
     - radii: fast B 1.05, G 3.0, R 0.43 µm; slow B 0.37, G 0.14, R 0.11 µm; cover
       densities fast 0.98 / 0.13 / 0.71, slow 1.54 / 2.00 / 1.41.
-  - **Rendered checks** (`scripts/step_wedge_5219.py`, MLX):
+  - **Rendered checks** (`scripts/step_wedge_colour.py`, MLX):
     - wedge, 17 steps × 3 layers at 6 µm/px: χ² = 39.2 / 51 (p = 0.89), typical error
       0.0002 D. The same renders reject additive clouds, no fog grains and thresholds
       ±3% (χ² ≥ 1.5e4);
@@ -553,7 +557,7 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     5222 is unchanged. Full-frame colour renders (Steps 14–15) need a finer pitch than
     the 32 × 32 lattice cap allows at 4.46 µm/px (L ≈ 66), or the preview's exact
     covariance.
-  - **MTF:** per-layer `spread.fit_mtf` on Kodak's R/G/B curves (`scripts/mtf_5219.py` →
+  - **MTF:** per-layer `spread.fit_mtf` on Kodak's R/G/B curves (`scripts/mtf_colour.py` →
     `data/vision3_5219/mtf_fit.json`, `docs/images/mtf_5219.png`). Channel MTF is used
     as layer MTF (Status M Jacobian diagonal 0.85–0.90). Fit RMS / worst: B 1.1 / 4.2%,
     G 1.9 / 4.2%, R 1.9 / 4.1% over 2.5–80 c/mm; R is the sharpest (scatter σ 1.1 /
@@ -690,7 +694,7 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
 - **Colour speed and preview (Step 15, 2026-12-19):** the three-layer statistical preview
   in `filmsim/preview.py` (`render_colour.render(backend="preview", lattice=None)`), strip
   threads in `pipeline_colour.develop`, and a disk cache for the upsampling tables.
-  Checked by `scripts/preview_colour_5219.py` (writes `docs/images/step15_preview_grain.png`)
+  Checked by `scripts/preview_colour.py` (writes `docs/images/step15_preview_grain.png`)
   and timed by `scripts/bench_colour_5219.py`.
   - **Preview model:** each layer is the Step 8 preview: exact mean T plus log-normal
     noise with that layer's exact pixel covariance (`model.transmittance_covariance`

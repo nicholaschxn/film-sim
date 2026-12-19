@@ -35,7 +35,7 @@ Fitted from these data:
   granularity-axis offset and the midscale-neutral and D-min checks. Plot:
   [`docs/images/step12_colour_stock.png`](../../docs/images/step12_colour_stock.png).
 - [`mtf_fit.json`](mtf_fit.json): per-layer light scattering and adjacency, fitted to
-  `mtf.csv` (Step 12, `scripts/mtf_5219.py`).
+  `mtf.csv` (Step 12, `scripts/mtf_colour.py`).
 
 The granularity graph's x axis is relative. `fit_colour.grain_offset` ties it to lux-s
 by matching the graph's own density curves to the characteristic curves: one offset for

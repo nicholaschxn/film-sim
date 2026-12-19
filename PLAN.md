@@ -269,6 +269,21 @@ Benchmark the colour pipeline and extend the statistical preview to three layers
 
 **Checkpoint:** a preview in seconds; full-render timing documented.
 
+### Step 16 — Second colour negative: VISION3 250D 5207
+
+KODAK VISION3 250D 5207 (H-1-5207, March 2022), daylight balanced, printed on 2383 like
+5219. Repeat Steps 9–12 for it on the generalized pipeline: stocks are registered by
+product code (`filmsim/stocks.py`), each with its **reference light** (the light its
+characteristic curves were measured with: 3200 K for 5219, 5500 K for 5207). Layer
+exposures are in reference-equivalent lux-s, and the meter anchor is Kodak's EI for that
+light. Digitize the WRATTEN 2 80A camera filter (tungsten on 5207). Interlayer and
+halation stay the Step 13 priors; the default look applies as on 5219.
+
+**Checkpoint:** every 5207 curve plotted over its original with no visible mismatch;
+EI 250 (5500 K) predicts Kodak's EI 64 (3200 K + 80A) within 1/3 stop; R/G/B curves
+within 0.05 D, granularity within ~10%, MTF fitted; rendered wedge and preview agree with
+the analytic model; `python develop.py raw/photo.dng --stock 5207` looks believable.
+
 ## Later phases (not in the prototype)
 
 ### Validation against real film

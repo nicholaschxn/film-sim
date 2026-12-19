@@ -1,0 +1,56 @@
+{
+  "model": "filmsim.spread per layer: MTF = sum_i w_i exp(-2 pi^2 s_i^2 f^2) * (1 + a (1 - exp(-2 pi^2 s_a^2 f^2)))",
+  "fitted_to": "vision3_5207/mtf.csv (H-1-5207, Modulation-Transfer Function Curves, p.3)",
+  "conditions": "5500 K daylight; ECN-2; Status M channels, used as the layers' MTFs",
+  "generated_by": "scripts/mtf_colour.py --film 5207",
+  "layers": {
+    "B": {
+      "scatter_sigma_um": [
+        2.5283071721645816,
+        7.340862792088704
+      ],
+      "scatter_weight": [
+        0.7244387686506745,
+        0.27556123134932553
+      ],
+      "adjacency_gain": 0.1295651864919038,
+      "adjacency_sigma_um": 22.36598045144457,
+      "fit_error": {
+        "max_rel_error": 0.05317049862410639,
+        "rms_rel_error": 0.015350877208815873
+      }
+    },
+    "G": {
+      "scatter_sigma_um": [
+        1.8190048591096522,
+        7.194127654244565
+      ],
+      "scatter_weight": [
+        0.4734785555886756,
+        0.5265214444113244
+      ],
+      "adjacency_gain": 0.16331459234898452,
+      "adjacency_sigma_um": 18.153841447890233,
+      "fit_error": {
+        "max_rel_error": 0.04891639581293972,
+        "rms_rel_error": 0.014331940604007616
+      }
+    },
+    "R": {
+      "scatter_sigma_um": [
+        2.6753144228030625,
+        7.8010403389335226
+      ],
+      "scatter_weight": [
+        0.36601490114838503,
+        0.6339850988516149
+      ],
+      "adjacency_gain": 0.05935384990533035,
+      "adjacency_sigma_um": 33.07241240855466,
+      "fit_error": {
+        "max_rel_error": 0.02910980617571357,
+        "rms_rel_error": 0.011429627319088422
+      }
+    }
+  }
+}

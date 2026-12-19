@@ -2,7 +2,7 @@
   "model": "filmsim.spread per layer: MTF = sum_i w_i exp(-2 pi^2 s_i^2 f^2) * (1 + a (1 - exp(-2 pi^2 s_a^2 f^2)))",
   "fitted_to": "vision3_5219/mtf.csv (H-1-5219, Modulation-Transfer Function Curves, p.3)",
   "conditions": "3200 K tungsten; ECN-2; Status M channels, used as the layers' MTFs",
-  "generated_by": "scripts/mtf_5219.py",
+  "generated_by": "scripts/mtf_colour.py --film 5219",
   "layers": {
     "B": {
       "scatter_sigma_um": [

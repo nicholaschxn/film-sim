@@ -13,8 +13,9 @@
      points; per-pixel spectra from pixel-mean dye amounts sit between it and the
      linearised Jacobian form).
 
-Writes out/step12/wedge.csv and out/step12/granularity.csv and prints the summaries.
-Needs MLX. Usage: python scripts/step_wedge_5219.py [--wedge-only | --grain-only]
+Writes out/step12/wedge.csv and out/step12/granularity.csv (out/<film>/ for other stocks)
+and prints the summaries.
+Needs MLX. Usage: python scripts/step_wedge_colour.py [--film 5219|5207] [--wedge-only | --grain-only]
 """
 
 from __future__ import annotations
@@ -31,9 +32,9 @@ from scipy.stats import chi2
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from filmsim import colour, fit_colour, measure, model, render_colour, render_mlx  # noqa: E402
+from filmsim import colour, develop_colour, fit_colour, measure, model, render_colour, render_mlx, stocks  # noqa: E402
 
-STOCK_JSON = REPO / "data" / "vision3_5219" / "stock_fit.json"
+OUT = REPO / "out" / "step12"  # out/<film> for stocks other than 5219 (set in main)
 STEPS = np.round(np.arange(-3.5, 0.5 + 1e-9, 0.25), 2)
 PIXEL_UM, SHAPE = 6.0, (256, 256)
 GRAIN_LOG_E = (-3.0, -2.3, -1.6, -0.8, 0.0)
@@ -61,7 +62,7 @@ def wedge(stock):
             m = measure.patch_density(r.transmittance)
             rows.append((k, float(le), m.density, m.stderr))
         print(f"  {k} layer rendered ({time.time() - t0:.0f} s)", flush=True)
-    out = REPO / "out" / "step12"
+    out = OUT
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "wedge.csv", "w", newline="") as f:
         csv.writer(f).writerows([("layer", "log_exposure", "density", "stderr"), *rows])
@@ -108,7 +109,7 @@ def granularity(stock):
         rel = np.array([x["rendered"] / x["analytic"] - 1 for x in rows if x["kind"] == kind])
         print(f"  {kind}: chi2 = {np.sum(z**2):.1f} / {z.size} (p = {chi2.sf(np.sum(z**2), z.size):.2f}); "
               f"rendered / analytic − 1: mean {100 * rel.mean():+.1f}%, range {100 * rel.min():+.1f}…{100 * rel.max():+.1f}%")
-    out = REPO / "out" / "step12" / "granularity.csv"
+    out = OUT / "granularity.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
@@ -118,12 +119,16 @@ def granularity(stock):
 
 
 def main():
+    global OUT
     ap = argparse.ArgumentParser()
+    ap.add_argument("--film", default="5219", choices=sorted(stocks.NEGATIVES))
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--wedge-only", action="store_true")
     g.add_argument("--grain-only", action="store_true")
     args = ap.parse_args()
-    stock = fit_colour.from_json(STOCK_JSON)
+    stock = fit_colour.from_json(develop_colour.stock_json(args.film))
+    if args.film != "5219":
+        OUT = REPO / "out" / args.film
     if not args.grain_only:
         wedge(stock)
     if not args.wedge_only:
