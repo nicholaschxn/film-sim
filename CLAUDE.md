@@ -80,6 +80,7 @@ filmsim/interlayer.py interlayer (DIR) inhibition between colour layers
 filmsim/develop_colour.py colour chain: spread → halation → adjacency → interlayer → dyes
 filmsim/print_2383.py  printing on 2383: printer, print tone, xenon viewing, display
 filmsim/pipeline_colour.py RAW → 5219 → 2383 print (or scan) → sRGB TIFF
+filmsim/preview.py    statistical grain preview (B&W lattice pixels; colour box pixels)
 filmsim/measure.py    density, granularity, MTF measurement
 tests/                pytest
 notebooks/            calibration plots
@@ -675,7 +676,7 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
   - **Interlayer default (open):** with the preset, skies and colours are clearly richer.
     Without it they look flat and greyish. Still off by default, pending the user's
     review.
-  - **Speed:** no grain (`--preview` / `--no-grain`), binned 4 × 4: ~10 s per photo.
+  - **Speed:** no grain (`--no-grain`; at Step 14 also `--preview`), binned 4 × 4: ~10 s per photo.
     Grain on MLX: ~38 s per MP at 4.46 µm/px (lattice 32), so ~30 min for a full 48 MP
     frame. Time per frame is set by film area (crystal count), so binning barely helps
     (4 × 4: ~250 s/MP × 3 MP).
@@ -684,4 +685,79 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
       ~2 µm/px, which inflates grain;
     - spectra are formed from pixel-mean dye amounts;
     - no print grain or print MTF;
-    - colour grain needs a statistical preview like the B&W one.
+    - colour grain needs a statistical preview like the B&W one (done in Step 15).
+- **Colour speed and preview (Step 15, 2026-12-19):** the three-layer statistical preview
+  in `filmsim/preview.py` (`render_colour.render(backend="preview", lattice=None)`), strip
+  threads in `pipeline_colour.develop`, and a disk cache for the upsampling tables.
+  Checked by `scripts/preview_colour_5219.py` (writes `docs/images/step15_preview_grain.png`)
+  and timed by `scripts/bench_colour_5219.py`.
+  - **Preview model:** each layer is the Step 8 preview: exact mean T plus log-normal
+    noise with that layer's exact pixel covariance (`model.transmittance_covariance`
+    already handles coverage sublayers and fog grains). Layers are independent and use
+    `layer_seed(seed, k)`; dye amounts follow `render_colour` (−log10 T minus the
+    fog-grain amounts).
+  - **Box pixels (decided):** the colour preview uses pixels that average T over their
+    whole square, the lattice's L → ∞ limit (`preview.box_weights`), not the full
+    renderer's capped 32 × 32 lattice, which doesn't resolve the smallest dye clouds.
+    So the preview is the analytic answer, and at full-frame pixel sizes the full
+    render's grain is a little coarser than the preview's (G/R +0–9% pixel σ at 4.46 µm).
+    - Cov(m, n) = Σ_i C(d_i) W[m, n, i]: the polar inner integral of the box's
+      autocorrelation is geometry only, computed once per pixel size. The distance grid
+      is quadratic, d = reach (i/1200)², within 0.01% of a 12 001-point uniform grid.
+    - On 5222 the box is within 0.06% of L = 96 in variance.
+    - The reach is cut where it holds all but 0.1% of ∫ |C| 2πd (`box_reach_um`):
+      B 6.9, G 23.0, R 3.0 µm, against the hard bound of 12 / 35 / 5 µm. The variance
+      changes by ≤ 0.5%. Kernel rings with < 1e-4 of Σκ² are dropped (`crop_kernels`), so
+      the kernels are 3 × 3 (B, R) and 5 × 5 (G) at 4.46 µm/px, and 3 × 3 at 17.9 µm/px.
+    - The floor that the lattice preview takes from lattice² is 1e-30 for box pixels.
+  - **Tables:** 131 log-E nodes per layer, about 0.3–1 s per layer, cached per (stock,
+    time, pixel size, lattice) for the session (`preview._SHARED`; stocks are frozen and
+    hashable).
+  - **Validation:**
+    - at 2 µm/px against MLX at a resolving lattice (L = 30, 0.067 µm): pixel variance
+      within 2% per layer; 48 µm granularity preview / model 0.98–1.00 and MLX / model
+      0.97–1.02 over log E −3.5…+0.25;
+    - the preview's ~1% low granularity is the pixelised measuring disc
+      (`measure.disc_kernel`), whose own value for box pixels is 0.987–0.996 of the
+      continuous analytic value. The kernel-realised covariance (κ ⊛ κ through the
+      log-normal) matches the target within ±1.3%;
+    - at 4.46 µm/px, pixel σ of the preview is within 0.3% of the exact box value;
+    - Status M channel granularity (per-pixel spectra from pixel-mean dyes, as in MLX)
+      tracks MLX within ~3.5%;
+    - GPU test `test_colour_preview_matches_mlx_grain`; CPU tests in
+      `tests/test_preview.py` (box = lattice limit, per-layer mean and variance, layer
+      independence) and `tests/test_print.py` (strips, crops and seeds through the
+      pipeline).
+  - **Pipeline:** `develop(grain="full" | "preview" | "none")` (True / False still mean
+    full / none). `develop.py --stock 5219 --preview` = statistical grain binned 4 × 4;
+    `--no-grain` = mean dyes; output names `_preview` / `_nograin`. Preview strips need no
+    crystal margin. `ColourReport.stage_seconds` holds per-stage times.
+  - **Strip threads:** without MLX, strips run in a `ThreadPoolExecutor`
+    (`pipeline.PIPELINE_THREADS` = 4). The print/scan lookup tables are built before the
+    strips start (otherwise each thread built its own). Output doesn't depend on
+    scheduling (tests).
+  - **Upsampling disk cache:** `upsample.for_blackbody` stores each fitted table in
+    `~/.cache/film-sim` (or `$FILMSIM_CACHE_DIR`; `0` turns it off). The key hashes the
+    illuminant, wavelengths, CMFs, grid and `upsample.py` itself, so any code change
+    refits. Loaded tables are bit-identical (test). This saves ~4.5 s per CLI run.
+  - **Timings (48.8 MP ProRAW, `scripts/bench_colour_5219.py`, the user's look:
+    `--no-remjet --halation-strength 4 --interlayer kodak`), wall seconds in-process
+    after a warm-up, excluding RAW decode (2.4 s) and imports (0.7 s):**
+
+    | Mode | Pixels | Time | Peak memory |
+    |---|---|---|---|
+    | `--preview` (bin 4) | 2016 × 1512 | 6.3 s | 2.8 GB |
+    | `--preview --grade` (bin 4) | 2016 × 1512 | 4.3 s | 2.8 GB |
+    | `--no-grain` (bin 1) | 8064 × 6048 | 37 s (73 s before threads) | 4.0 GB |
+    | `--preview --bin 1` | 8064 × 6048 | 51 s (97 s before threads) | 4.1 GB |
+    | full grain (bin 1) | 8064 × 6048 | ~32 min projected (40 s/MP on MLX) | — |
+
+    - End to end from the shell, `--preview` takes 10–12 s per 48 MP photo and 5–6 s per
+      12 MP photo once the cache is warm (cold: 10–16 s).
+    - At bin 1 the effects (spreads + interlayer + halation lookups: 67 s summed over
+      threads) and the print (31 s summed) dominate; the preview grain is 48 s summed.
+    - Full grain is unchanged from Step 14: time is set by film area (crystal count), so
+      binning barely helps.
+  - **Not matched:** as in Step 8, only the first two moments of each layer's pixel
+    transmittance; per-pixel skew isn't. Spectra are still formed from pixel-mean dye
+    amounts; there is still no print grain or print MTF.

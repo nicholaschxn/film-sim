@@ -5,8 +5,8 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 14,
-> printing on 2383 (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 15,
+> colour speed and preview (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -34,7 +34,9 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   defaults leave Kodak's curves unchanged (Step 13);
 > - `develop.py --stock 5219` exposes a RAW photo onto the colour negative and prints it
 >   on 2383 for a projector-style image; a grey card prints neutral at Kodak's aim
->   density (Step 14).
+>   density (Step 14);
+> - a statistical colour-grain preview develops a 48 MP photo in about 10 s with the
+>   model's exact grain statistics; full renders are timed stage by stage (Step 15).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -276,7 +278,8 @@ priors:
 ![Four photos printed on simulated 2383: defaults, interlayer preset, and a simple scan](docs/images/step14_prints.jpg)
 
 ```bash
-python develop.py raw/photo.dng --stock 5219 --preview --jpeg   # no grain, binned 4 x 4: ~10 s
+python develop.py raw/photo.dng --stock 5219 --preview --jpeg   # statistical grain, binned 4 x 4: ~10 s
+python develop.py raw/photo.dng --stock 5219 --no-grain --jpeg  # mean dyes, full resolution: ~40 s
 python develop.py raw/photo.dng --stock 5219 --jpeg             # every dye cloud: ~30 min at 48 MP
 ```
 
@@ -313,6 +316,37 @@ print film, and the print is projected:
   two pixels. It is recorded, not tuned away.
 - **2383 data (c, d).** The curves are reproduced exactly. Kodak's "visual neutral" turns
   out to include the print's base density, which gives its D-min spectrum.
+
+### Colour: speed and preview
+
+![The same 100% crop: every dye cloud (left), statistical preview (middle), mean dyes (right)](docs/images/step15_grain_crops.jpg)
+
+The colour preview gives each of the three layers the Step 8 treatment: the exact mean
+dye density plus grain noise with that layer's exact pixel covariance, computed from the
+same grain model. It doesn't place any dye clouds.
+- **Exact pixels.** Preview pixels average the whole pixel area. The full renderer
+  samples a 32 × 32 grid per pixel, which is too coarse for 5219's smallest dye clouds
+  at full frame. So the preview is the model's own answer, and full renders come out
+  up to ~9% grainier there.
+- **Checks.** Through Kodak's 48 µm aperture, preview and every-crystal renders match the
+  model within 1–3% in all three layers (a). Pixel noise at a 48 MP ProRAW pixel
+  matches the model within 0.3% (b).
+
+![Step 15 checks: 48 µm granularity and pixel noise, preview vs. every crystal vs. model](docs/images/step15_preview_grain.png)
+
+Timings for a 48.8 MP ProRAW frame (fanless M1, in-process, without the 2.4 s RAW decode;
+`scripts/bench_colour_5219.py`):
+
+| Mode | Pixels | Time |
+|---|---|---|
+| `--preview` (binned 4 × 4) | 2016 × 1512 | 6 s (about 10 s from the shell) |
+| `--no-grain`, full resolution | 8064 × 6048 | 37 s |
+| `--preview --bin 1` | 8064 × 6048 | 51 s |
+| every dye cloud, full resolution | 8064 × 6048 | ~32 min |
+
+Strips now run four at a time on the CPU, which halved the full-resolution times. The
+fitted RGB-to-spectrum tables are cached on disk, which saves about 5 s per run. A full
+render is still set by the number of dye clouds on the film (about 40 s per MP on the GPU).
 
 ## Setup
 
