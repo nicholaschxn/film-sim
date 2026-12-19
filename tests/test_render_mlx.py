@@ -154,3 +154,42 @@ def test_preview_covariance_matches_full_render(stock, net_d):
     assert m[0] == pytest.approx(T0, rel=2e-3)
     assert m[1] == pytest.approx(cov[1, 1], rel=0.01)  # measured: within 0.2%
     assert m[2] == pytest.approx(cov[1, 2], abs=0.1 * cov[1, 2] + 4 * m[1] / (n * 2))
+
+
+# --------------------------------------------------------------------------- colour (Step 12)
+
+
+@pytest.fixture(scope="module")
+def colour_stock():
+    from filmsim import fit_colour
+    from filmsim.datasheet import DATA_DIR
+
+    return fit_colour.from_json(DATA_DIR / "vision3_5219/stock_fit.json")
+
+
+@pytest.mark.parametrize("j", [0, 1, 2])
+def test_colour_layer_matches_reference(colour_stock, j):
+    """Coverage sublayers and fog grains: the GPU kernel reproduces the reference."""
+    from filmsim import render_colour
+
+    layer = colour_stock.layers[j]
+    for le in (-3.0, -1.6, 0.3):
+        a = R.render(10**le, layer, colour_stock.time_min, 2.0, shape=(40, 40), sampling="lattice", lattice=10,
+                     seed=render_colour.layer_seed(11, j))
+        b = M.render(10**le, layer, colour_stock.time_min, 2.0, shape=(40, 40), lattice=10,
+                     seed=render_colour.layer_seed(11, j))
+        diff = np.abs(a.grain_transmittance - b.grain_transmittance)
+        assert np.mean(diff > 1e-5) < 2e-3  # rare float32 boundary cases (one sample point)
+        assert diff.max() < 0.02
+
+
+def test_colour_render_bands_and_crops_join(colour_stock):
+    from filmsim import render_colour
+
+    rng = np.random.default_rng(0)
+    H = 10 ** rng.uniform(-3, 0, (90, 80, 3))
+    full = render_colour.render(H, colour_stock, 3.0, seed=4, band_rows=32).dye_amounts
+    m = max(R.exposure_margin_px(layer, colour_stock.time_min, 3.0) for layer in colour_stock.layers)
+    crop = render_colour.render(H[30 - m:60 + m, 30 - m:60 + m], colour_stock, 3.0, shape=(30, 30),
+                                origin_px=(30, 30), exposure_offset=(m, m), seed=4).dye_amounts
+    np.testing.assert_array_equal(crop, full[30:60, 30:60])
