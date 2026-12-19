@@ -75,6 +75,9 @@ filmsim/densitometry.py Status M densities from spectra
 filmsim/colour.py     colour tone model (layers → dyes → Status M)
 filmsim/fit_colour.py fitting it to the 5219 curves and granularity
 filmsim/render_colour.py three-layer rendering (reference or MLX per layer)
+filmsim/halation.py   halation from the film base (rem-jet / removed)
+filmsim/interlayer.py interlayer (DIR) inhibition between colour layers
+filmsim/develop_colour.py colour chain: spread → halation → adjacency → interlayer → dyes
 filmsim/measure.py    density, granularity, MTF measurement
 tests/                pytest
 notebooks/            calibration plots
@@ -551,3 +554,44 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     Rendered sine waves (MLX, 0.5 µm/px, log E −1.6, three seeds) match the fit within
     about 1–3% at 2.5–80 c/mm; B is noisier (its large clouds), 13.0 ± 2.0 vs 16.1% at
     80 c/mm.
+- **Interlayer effects and halation (Step 13, 2026-12-19):** `filmsim/halation.py`,
+  `filmsim/interlayer.py`, `filmsim/develop_colour.py`; checked by
+  `scripts/effects_5219.py` (writes `docs/images/step13_effects.png`) and
+  `tests/test_effects.py`. **Both are unfitted priors** (Kodak publishes neither).
+  - **Chain (`ColourProcess.effective_exposure`):** per-layer scattering (linear) →
+    halation (linear) → per-layer adjacency (log) → interlayer → development (mean dye
+    amounts, or grain at the effective exposures). `Spread` is split into `scatter` and
+    `adjacency` for this; `apply` is unchanged. `load_5219()` loads stock + MTF with the
+    defaults.
+  - **Halation model:** light reaching the base reflects at its back surface and returns
+    at r = 2 t tan θ. Diffuse (emulsion-scattered, Lambertian) light: Fresnel below the
+    critical angle, total reflection above it, so a ring at r_c = 2 t tan θc = 238 µm and
+    a tail (cut at 1.5 mm). Image-forming light: Fresnel (3.7%) into a disc of the lens
+    cone's footprint (43 µm at f/2). Per layer, H_k += T_k · K ⊛ H_k, after scattering.
+    Single reflection only.
+  - **Halation priors:** base 130 µm (typical 35 mm acetate MP base; not on the sheet),
+    n 1.48, diffuse fraction 0.5, T = B 0 / G 0.05 / R 0.25 (G/R sets the orange tint),
+    rem-jet = reflectance 0.001 with no total reflection. `strength` scales T.
+  - **Halation results:** with rem-jet (the default, as on the March 2022 sheet) the
+    reflected fraction is 0.001 and uniform fields move ≤ 0.0001 log E. Without rem-jet
+    (`halation.REMJET_REMOVED`, CineStill-style) 0.296 is reflected; the red layer gains
+    +0.031 log E on uniform fields (the film is a little faster in red) and a +10-stop
+    point light gets a red/orange ring, R +0.23 / G +0.10 D at 260 µm.
+  - **Halation exactness:** FFT convolution with `np.pad` to `margin_px` (336 px at
+    4.46 µm/px); crops agree with the frame to ~1e-12, not bit for bit. Step 14 strips
+    need that margin, or a coarser grid for the wide kernel.
+  - **Interlayer model (decided):** log H_k −= Σ_j M_kj · G_σ ⊛ [c_j(H_j) − c_j(H_k)],
+    first order, on the mean dye amounts. Referencing each layer's extra development to
+    what a neutral would give means **neutral scenes are unchanged exactly**, edges
+    included: the datasheet curves already contain neutral inhibition, and each layer's
+    own adjacency is in its MTF. σ = 10 µm prior. **Default off.**
+  - **Kodak-gap preset (`interlayer.kodak_gap_preset`):** Kodak's spectral sensitivity
+    (narrow-band light, one layer exposed) vs. its 3200 K curves (white light), read at
+    D-min + 0.2 in Status M: narrow-band faster by B +0.20 (0.04 of it a UV cut),
+    G −0.04, R −0.07 log E. Cross-absorption alone predicts B −0.03, G −0.14, R −0.04.
+    Each row of M (equal weight from the other two layers) is solved to its gap, with
+    M ≥ 0: onto B 0.66, onto G 0.24, onto R 0 (clamped; residual −0.03, within reading
+    error). It visibly saturates colours (blue patch +0.25 D in B). The figure and tests
+    use it; whether it becomes the default is open.
+  - **Checkpoint:** defaults leave the neutral curves at B 0.022 / G 0.011 / R 0.009 D
+    worst error (unchanged); rem-jet removed: R 0.022; preset: unchanged (neutral).

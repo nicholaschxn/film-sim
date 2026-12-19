@@ -5,8 +5,8 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 12,
-> the three-layer grain renderer (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 13,
+> interlayer effects and halation (awaiting checkpoint review). Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -28,7 +28,10 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   spectra match all three characteristic curves (Step 11);
 > - the colour grain is rendered dye cloud by dye cloud on the GPU; it matches Kodak's
 >   curves within 0.022 D, its R/G/B granularity within 3–6% RMS, and its MTF
->   (Step 12).
+>   (Step 12);
+> - halation (the red glow of CineStill-style film without its rem-jet backing) and
+>   interlayer effects between the colour layers, as adjustable physical models; the
+>   defaults leave Kodak's curves unchanged (Step 13).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -245,6 +248,25 @@ with the same hashed grains, and the GPU matches the reference pixel for pixel.
 - **Sharpness.** Each layer has its own scattering and adjacency, fitted to Kodak's
   R/G/B MTF curves within 2% RMS (red is the sharpest). Rendered sine waves land on the
   curves (white points).
+
+### Colour: halation and interlayer effects
+
+![Halation without rem-jet, and interlayer saturation, on a synthetic scene](docs/images/step13_effects.png)
+
+Two effects Kodak doesn't publish, built from physics with adjustable, documented
+priors:
+- **Halation.** Light that gets through the emulsion reflects off the back of the film
+  base and re-exposes it from behind. Past the critical angle the reflection is total,
+  which draws a ring about 0.24 mm from a bright light. Kodak's rem-jet backing absorbs
+  this light, and that is the default (A). Removing it, as CineStill does, gives the
+  red-orange halos in B, D and E: the red layer sits at the bottom of the emulsion and
+  catches most of the returning light.
+- **Interlayer effects.** Where one colour layer develops, it releases chemicals that
+  slow the others. The datasheet curves are measured with grey light and already
+  include this, so the model only acts on colours: it leaves greys exactly unchanged
+  and makes colours more saturated (C, F). Its strength can be estimated from a
+  mismatch between two of Kodak's graphs (narrow-band vs. white-light speed): strong
+  inhibition of blue, moderate of green, none of red. It is off by default.
 
 ## Setup
 
