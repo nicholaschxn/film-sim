@@ -241,7 +241,11 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     (DNG 1.6 §6): XYZ→camera = AnalogBalance · ColorMatrix(T), interpolated at the
     as-shot neutral's CCT. No chromatic adaptation: film sees the scene's real light.
     The sample RAWs are iPhone ProRAW, which bakes the white balance into AnalogBalance
-    and has AsShotNeutral = 1. The non-DNG path is untested.
+    and has AsShotNeutral = 1. Non-DNG RAWs (checked on Sony ARW, 2026-12-19) use
+    LibRaw's single D65 matrix. The as-shot neutral is 1 / the camera's WB multipliers
+    (`rawfile.neutral_from_white_balance`), and its CCT is the scene illuminant. Before
+    this fix every non-DNG scene was taken as D65. Colours match LibRaw's own as-shot
+    render.
   - **Spectral weighting:** the film sensitivity is fitted as a·X + b·Y + c·Z (CIE 1931
     CMFs from Wyman et al. 2013), normalised so 5500 K gives F = Y; the datasheet lux-s
     stay daylight lux-s. It uses the D 1.0 sensitivity curve, whose 3200 K / 5500 K

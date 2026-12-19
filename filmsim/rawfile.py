@@ -131,6 +131,19 @@ def dng_xyz_to_camera(tags: dict) -> tuple[np.ndarray, float | None]:
     return at(t), t
 
 
+def neutral_from_white_balance(xyz_to_cam: np.ndarray, wb) -> tuple[np.ndarray, float]:
+    """As-shot camera neutral and its CCT from white-balance multipliers (non-DNG RAWs).
+
+    The neutral is 1 / multipliers (the camera colour the camera balanced to white); its
+    CCT (McCamy) is taken as the scene illuminant. Without multipliers: D65.
+    """
+    wb = np.asarray(wb, float)[:3]
+    if np.all(wb > 0):
+        neutral = 1.0 / wb
+        return neutral, cct_mccamy(_xy(np.linalg.solve(xyz_to_cam, neutral)))
+    return xyz_to_cam @ np.array([0.95047, 1.0, 1.08883]), 6504.0
+
+
 def _normalise(cam_to_xyz: np.ndarray, neutral: np.ndarray) -> np.ndarray:
     """Scale so the neutral, scaled to touch the white level, has Y = 1."""
     n = np.asarray(neutral, float) / np.max(neutral)
@@ -159,13 +172,14 @@ def load(path) -> LinearImage:
                                    no_auto_bright=True, output_bps=16, user_flip=0)
             white = 65535.0
         libraw_xyz_to_cam = np.array(r.rgb_xyz_matrix[:3], float)
+        wb = np.asarray(r.camera_whitebalance[:3], float)  # as-shot multipliers (0 if absent)
 
     if tags and "ColorMatrix1" in tags:
         xyz_to_cam, cct = dng_xyz_to_camera(tags)
         neutral = tags.get("AsShotNeutral", np.ones(3))
     elif np.any(libraw_xyz_to_cam):
-        xyz_to_cam, cct = libraw_xyz_to_cam, 6504.0
-        neutral = xyz_to_cam @ np.array([0.95047, 1.0, 1.08883])  # D65 white in camera space
+        xyz_to_cam = libraw_xyz_to_cam  # LibRaw's (Adobe) D65 matrix: one matrix, no interpolation
+        neutral, cct = neutral_from_white_balance(xyz_to_cam, wb)
     else:
         raise ValueError(f"{path}: no colour matrix (neither DNG ColorMatrix nor a LibRaw camera matrix)")
     cam_to_xyz = _normalise(np.linalg.inv(xyz_to_cam), neutral)

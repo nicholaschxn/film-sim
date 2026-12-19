@@ -173,3 +173,18 @@ def test_load_local_raw():
     assert 2000 < img.neutral_cct_k < 10000
     neutral = rawfile.read_dng_tags(RAWS[0]).get("AsShotNeutral", np.ones(3))
     assert (img.camera_to_xyz @ (neutral / neutral.max()))[1] == pytest.approx(1.0, rel=1e-6)
+
+
+def test_non_dng_white_balance_gives_the_scene_cct():
+    """Non-DNG RAWs: the as-shot neutral is 1 / WB multipliers, and its CCT is the scene's."""
+    from filmsim import units
+
+    xyz_to_cam = np.array([[0.70, 0.10, -0.05], [-0.30, 1.20, 0.10], [-0.05, 0.25, 0.55]])  # a made-up camera
+    for t in (3200.0, 5500.0, 7500.0):
+        wl = np.arange(360.0, 831.0, 1.0)
+        xyz = spectral.cmf_xyz(wl) @ units.blackbody(wl, t)
+        wb = 1.0 / (xyz_to_cam @ xyz)  # multipliers that make this light's camera RGB neutral
+        neutral, cct = rawfile.neutral_from_white_balance(xyz_to_cam, wb / wb[1])
+        assert cct == pytest.approx(t, rel=0.02)  # McCamy's approximation
+    _, cct = rawfile.neutral_from_white_balance(xyz_to_cam, np.zeros(3))
+    assert cct == 6504.0  # no multipliers: D65
