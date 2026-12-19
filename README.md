@@ -5,8 +5,9 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 [MLX](https://github.com/ml-explore/mlx) Metal kernels.
 
 > **Status:** the black-and-white prototype (Double-X 5222, Steps 1–8) is complete; the
-> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is at Step 15,
-> colour speed and preview (awaiting checkpoint review). Done so far:
+> colour phase (VISION3 500T 5219 printed on VISION 2383, Steps 9–15) is complete, and
+> VISION3 250D 5207 (Step 16) is added on the same pipeline, awaiting checkpoint review.
+> Done so far:
 > - the datasheet curves are digitized (Step 1);
 > - an analytic grain model reproduces all five development curves within 0.016 D
 >   (Step 2);
@@ -36,7 +37,10 @@ calibrated against published Kodak datasheets. Built for Apple Silicon with
 >   on 2383 for a projector-style image; a grey card prints neutral at Kodak's aim
 >   density (Step 14);
 > - a statistical colour-grain preview develops a 48 MP photo in about 10 s with the
->   model's exact grain statistics; full renders are timed stage by stage (Step 15).
+>   model's exact grain statistics; full renders are timed stage by stage (Step 15);
+> - `develop.py --stock 5207` develops on VISION3 250D, digitized and fitted the same way;
+>   its tungsten speed behind an 80A filter (EI 64) is predicted within 0.1 stop
+>   (Step 16).
 >
 > See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -57,7 +61,8 @@ The model is fitted to Kodak's published characteristic curve, granularity, and 
 so the tone and grain come from the film's data rather than hand-tuned looks.
 
 **First stock:** EASTMAN DOUBLE-X Negative Film 5222 (black and white).
-**Later:** KODAK VISION3 500T 5219 printed to VISION Color Print Film 2383.
+**Colour:** KODAK VISION3 500T 5219 and VISION3 250D 5207, printed to VISION Color Print
+Film 2383.
 
 ## Results
 
@@ -353,6 +358,35 @@ Strips now run four at a time on the CPU, which halved the full-resolution times
 fitted RGB-to-spectrum tables are cached on disk, which saves about 5 s per run. A full
 render is still set by the number of dye clouds on the film (about 40 s per MP on the GPU).
 
+### Colour: VISION3 250D 5207
+
+![The same six photos on VISION3 500T 5219 (top) and VISION3 250D 5207 (bottom), statistical-grain previews](docs/images/step16_5219_vs_5207.jpg)
+
+```bash
+python develop.py raw/photo.dng --stock 5207 --preview --jpeg   # daylight stock, EI 250
+python develop.py raw/photo.dng --stock 5207 --filter 80A --ei 64 --preview --jpeg  # under tungsten
+```
+
+250D is Kodak's daylight stock. It went through the same steps as 5219: digitize the
+datasheet, fit the three-layer grain model to its curves and granularity, fit its MTF,
+and check the rendered grain against the model.
+- **Each stock has its own reference light.** 5219 is rated with 3200 K light at EI 500,
+  5207 with 5500 K daylight at EI 250. Layer exposures are measured in that light's
+  lux-seconds, so a grey card under the stock's own light exposes all three layers
+  equally. `filmsim/stocks.py` holds each stock's light, speed and data.
+- **Speed check.** Kodak rates 5207 at EI 64 under 3200 K tungsten behind an 80A blue
+  filter (read from Kodak's filter sheet). The model predicts EI 68 (+0.08 stop).
+- **Fit.** Tone within 0.022 / 0.015 / 0.041 D (B/G/R; target 0.05), granularity within
+  4–6% RMS (worst 15%, red at the toe edge, as on 5219), MTF within 1.5% RMS. The rendered step wedge matches the model within noise (χ² 39 / 51), and the
+  preview matches the model's grain within 0.3–1.6%.
+- **Differences from 500T.** Kodak's data imply weaker interlayer effects on 250D, so the
+  default look's interlayer preset saturates it less. The photos come out slightly cooler
+  and less saturated than on 500T. Unlike 5219, 250D's red layer is its least sharp.
+- **Known gap.** Kodak's printed D-min spectrum reads 0.036 too dense in red against
+  the curves' own D-min; it is recorded, not tuned away.
+
+![250D checks: 48 µm granularity and pixel noise, preview vs. every crystal vs. model](docs/images/preview_grain_5207.png)
+
 ## Setup
 
 ```bash
@@ -374,16 +408,18 @@ Kodak's technical data sheets are not redistributed here; each digitized curve i
   (digitized in [`data/double_x_5222/`](data/double_x_5222/README.md))
 - KODAK VISION3 500T Color Negative Film 5219 / 7219: Kodak Publication H-1-5219
   (digitized in [`data/vision3_5219/`](data/vision3_5219/README.md))
+- KODAK VISION3 250D Color Negative Film 5207 / 7207: Kodak Publication H-1-5207
+  (digitized in [`data/vision3_5207/`](data/vision3_5207/README.md))
 - KODAK VISION Color Print Film 2383 / 3383: Kodak Publication H-1-2383
   (digitized in [`data/vision_2383/`](data/vision_2383/README.md))
 
-- KODAK WRATTEN 2 No. 85-series filters: spectral transmittance sheet
+- KODAK WRATTEN 2 No. 85-series and 80A filters: spectral transmittance sheets
   (read in [`data/filters/`](data/filters/README.md))
 - ISO Status M and Status A densitometry: ANSI/ISO 5-3-1995, Tables 4 and 3, from the
   [public copy](https://law.resource.org/pub/us/cfr/ibr/001/aimm.it2.18.1996.pdf)
   (transcribed in [`data/densitometry/`](data/densitometry/README.md))
 
-The three datasheets are the March 2022 editions. Each `data/` README records the measurement
+The four datasheets are the March 2022 editions. Each `data/` README records the measurement
 conditions and what was hard to trace.
 
 ## License

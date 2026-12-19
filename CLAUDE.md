@@ -774,3 +774,53 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
   - **Not matched:** as in Step 8, only the first two moments of each layer's pixel
     transmittance; per-pixel skew isn't. Spectra are still formed from pixel-mean dye
     amounts; there is still no print grain or print MTF.
+- **VISION3 250D 5207 (Step 16, 2026-12-19):** `scripts/digitize_5207.py` →
+  `data/vision3_5207/`; `scripts/digitize_wratten80.py` → `data/filters/wratten_80_series.csv`;
+  `filmsim/stocks.py`; `develop.py --stock 5207`; tests in `tests/test_stocks.py` and
+  `tests/test_5207.py`.
+  - **Stock registry (decided):** `stocks.NEGATIVES` maps a product code to its data
+    directory, **reference light** and EI (5219: 3200 K, EI 500; 5207: 5500 K, EI 250),
+    plus the check rating (5219: 5500 K + 85 at EI 320; 5207: 3200 K + 80A at EI 64).
+    Layer exposures are in **reference-equivalent lux-s** (Step 10's 3200 K units
+    generalized), so a grey under the stock's own reference light exposes every layer at
+    its photopic exposure. `ColourStock.film`, `Printer.film` and the `film=` arguments
+    (default "5219") carry the code through layers, colour, fit, effects, print and
+    pipeline; `ei` / `cct_k` default to the stock's own. 5219 output is unchanged.
+  - **Scripts generalized:** `fit_stock_colour.py`, `mtf_colour.py`,
+    `step_wedge_colour.py`, `preview_colour.py` and `check_overlay_colour.py` take
+    `--film` (the 5219 names are gone). Printer timing "lad" replaces "3200k" (still
+    accepted).
+  - **Digitizing:** same template as 5219. New tricks: X-shaped flank crossings traced
+    row-wise above and below the merge and interpolated across it; the dashed granularity
+    curves read as the centres of isolated dashes; letters removed as small components
+    after grid removal. The 80A is read from the vector PDF's stroked path (a rotated
+    page). All five overlays match.
+  - **Data findings:** the midscale neutral is again a total density
+    (1.014 × D-min + dyes, 0.009 D RMS). D-min from Kodak's spectrum reads
+    0.849 / 0.551 / 0.211 Status M vs. the curves' 0.844 / 0.577 / 0.175: R is 0.036 too
+    high and fog ≥ 0 can't remove it (recorded, not fixed).
+  - **Speed checkpoint:** 3200 K + 80A predicts EI 67.7 vs. Kodak's 64 (+0.08 stop,
+    pass). The 80A passes −1.84 stops photopically at 3200 K. Unfiltered 3200 K on 5207:
+    B −1.36, G −0.17, R +0.57 stops; behind the 80A −1.93 / −1.84 / −1.80.
+  - **Fit** (`fit_stock_colour.py --film 5207`, stages 46 / 95 / 29 evaluations):
+    tone worst B 0.022, G 0.015, R 0.041 D (target 0.05); granularity RMS / worst
+    B 5.2 / 9.0%, G 3.8 / 8.0%, R 5.5 / 15.3%, axis offset log E = rel − 3.645. Midscale
+    neutral 0.036 D RMS (floor 0.009; R's D-min offset shows here). Model D-min
+    0.856 / 0.572 / 0.216; fog-grain dye B 0.199, G 0.011, R 0.063.
+  - **MTF** (`mtf_fit.json`): RMS B 1.5, G 1.4, R 1.1%. Unlike 5219, R is the least
+    sharp layer (scatter σ 2.68 / 7.8 µm).
+  - **Rendered checks (MLX):** wedge χ² = 38.8 / 51 (p = 0.90), wrong models rejected
+    (χ² ≥ 2e4); 48 µm layer granularity at lattice 37 (0.054 µm) χ² 12.8 / 15, mean
+    −1.3% (−3.7…+1.2%). In `preview_colour.py`'s smaller MLX patches: 0.94–1.01 of the
+    model (R at log E −1.6 is the low one). Preview 48 µm granularity / model 0.984–0.999;
+    preview pixel σ at 4.46 µm within 0.3% of the exact box value; MLX at the capped
+    32 × 32 lattice is −6…+20% off it (`docs/images/preview_grain_5207.png`).
+  - **Effects:** Kodak's balance gaps on 5207 are B +0.04 (after the UV cut), G −0.15,
+    R −0.16 log E, so the Kodak-gap preset inhibits only blue (0.25; on 5219 B 0.66,
+    G 0.24): the default look saturates 250D less than 500T. Halation priors as 5219.
+  - **Printing:** LAD lights [1.859, 2.010, 1.917]. From LAD: 3200 K −7.6 / −1.6 / +3.0
+    points, 3200 K + 80A +0.3 / +0.8 / +1.0, 6500 K +1.5 / +0.3 / −0.7. The grey scale
+    drifts warm above grey (C* ≈ 5 at +1…+2 stops) from 2383's toe, as on 5219.
+  - **Photos:** `--stock 5207 --preview` takes 8–19 s per photo (default look); 250D
+    prints slightly cooler and less saturated than 500T
+    (`docs/images/step16_5219_vs_5207.jpg`).
