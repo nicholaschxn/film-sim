@@ -23,7 +23,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from filmsim import pipeline_colour as pc, rawfile  # noqa: E402
 
-LOOK = dict(interlayer="kodak", remjet=False, halation_strength=4.0)  # the look used for the photo batches
 
 
 def peak_gb() -> float:
@@ -42,7 +41,7 @@ def main(argv=None):
     h, w = img.pixels.shape[:2]
     print(f"{args.raw.name}: {w} x {h} px ({w * h / 1e6:.1f} MP); RAW load {load_s:.1f} s\n")
 
-    process = pc.make_process(**LOOK)
+    process = pc.default_process()
     modes = [
         ("no grain, bin 4", dict(grain="none", binning=4)),
         ("preview, bin 4", dict(grain="preview", binning=4)),

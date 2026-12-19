@@ -303,7 +303,7 @@ print film, and the print is projected:
   grade on top: levels from the photo and a gentle S-curve, the in-between look of
   stills photographers' VISION3 scans. It models the scanner operator, not the film.
 - **Interlayer.** The middle row adds the interlayer preset: skies and colours come out
-  noticeably richer. Whether it should be the default is an open question.
+  noticeably richer. It is on by default since Step 15 (below).
 
 ![Rendered colour grain vs. mean dyes on a full-resolution crop](docs/images/step14_grain_crop.jpg)
 
@@ -343,6 +343,11 @@ Timings for a 48.8 MP ProRAW frame (fanless M1, in-process, without the 2.4 s RA
 | `--no-grain`, full resolution | 8064 × 6048 | 37 s |
 | `--preview --bin 1` | 8064 × 6048 | 51 s |
 | every dye cloud, full resolution | 8064 × 6048 | ~32 min |
+
+**Default look.** `--stock 5219` now defaults to the look chosen for the photos above:
+the interlayer preset, the rem-jet backing removed (CineStill-style red halation) and
+halation × 4. Kodak publishes no halation data, so × 4 is a look, not a fit. Plain 5219
+as Kodak sells it is `--remjet --halation-strength 1 --interlayer off`.
 
 Strips now run four at a time on the CPU, which halved the full-resolution times. The
 fitted RGB-to-spectrum tables are cached on disk, which saves about 5 s per run. A full

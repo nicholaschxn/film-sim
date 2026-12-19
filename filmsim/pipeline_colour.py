@@ -256,7 +256,7 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
     grain = {True: "full", False: "none"}.get(grain, grain)
     if grain not in ("full", "preview", "none"):
         raise ValueError(f"grain must be 'full', 'preview' or 'none', not {grain!r}")
-    process = dc.load_5219() if process is None else process
+    process = default_process() if process is None else process
     stock = process.stock
     viewing = p23.SCREEN if viewing is None else viewing
     stages = dict.fromkeys(("exposure", "setup", "effects", "develop", "output", "strips_wall", "write"), 0.0)
@@ -399,9 +399,21 @@ def develop(img, out_path, *, process: dc.ColourProcess | None = None, ei: float
     return report
 
 
+# The default look (decided 2026-12-19, the user's choice after Step 15): the Kodak-gap
+# interlayer preset, rem-jet removed (CineStill-style) and halation × 4. Plain 5219 as
+# Kodak sells it is make_process() / develop.py --remjet --halation-strength 1 --interlayer off.
+DEFAULT_LOOK = dict(interlayer="kodak", remjet=False, halation_strength=4.0)
+
+
+def default_process(spreads: bool = True) -> dc.ColourProcess:
+    """The 5219 process ``develop`` and ``develop.py`` use unless told otherwise."""
+    return make_process(**DEFAULT_LOOK, spreads=spreads)
+
+
 def make_process(interlayer: str = "off", remjet: bool = True, halation_strength: float = 1.0,
                  spreads: bool = True) -> dc.ColourProcess:
-    """The 5219 process with the CLI's switches."""
+    """The 5219 process with the CLI's switches; with no arguments, plain 5219 (rem-jet on,
+    no interlayer preset, halation × 1). See ``DEFAULT_LOOK`` for the pipeline's default."""
     from . import halation as hal
 
     halation = (hal.REMJET if remjet else hal.REMJET_REMOVED)

@@ -591,7 +591,8 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
     first order, on the mean dye amounts. Referencing each layer's extra development to
     what a neutral would give means **neutral scenes are unchanged exactly**, edges
     included: the datasheet curves already contain neutral inhibition, and each layer's
-    own adjacency is in its MTF. σ = 10 µm prior. **Default off.**
+    own adjacency is in its MTF. σ = 10 µm prior. Off in `dc.load_5219()`; on in the
+    pipeline's default look since Step 15 (see "Default look").
   - **Kodak-gap preset (`interlayer.kodak_gap_preset`):** Kodak's spectral sensitivity
     (narrow-band light, one layer exposed) vs. its 3200 K curves (white light), read at
     D-min + 0.2 in Status M: narrow-band faster by B +0.20 (0.04 of it a UV cut),
@@ -673,9 +674,9 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
       tuned;
     - photos look believable (`docs/images/step14_prints.jpg`; only the user's own
       photos, small JPEGs).
-  - **Interlayer default (open):** with the preset, skies and colours are clearly richer.
-    Without it they look flat and greyish. Still off by default, pending the user's
-    review.
+  - **Interlayer default:** with the preset, skies and colours are clearly richer.
+    Without it they look flat and greyish. Decided after Step 15: on by default in the
+    pipeline (see "Default look" below).
   - **Speed:** no grain (`--no-grain`; at Step 14 also `--preview`), binned 4 × 4: ~10 s per photo.
     Grain on MLX: ~38 s per MP at 4.46 µm/px (lattice 32), so ~30 min for a full 48 MP
     frame. Time per frame is set by film area (crystal count), so binning barely helps
@@ -758,6 +759,14 @@ Colour phase (VISION3 500T 5219 printed on VISION 2383; details in `PLAN.md`):
       threads) and the print (31 s summed) dominate; the preview grain is 48 s summed.
     - Full grain is unchanged from Step 14: time is set by film area (crystal count), so
       binning barely helps.
+  - **Default look (decided 2026-12-19, user's choice):** `pipeline_colour.DEFAULT_LOOK` =
+    Kodak-gap interlayer preset, rem-jet removed, halation × 4: the look the user chose
+    for the photo batches. `develop()` without a process and `develop.py --stock 5219`
+    use it (`default_process()`); output is byte-identical to the earlier
+    `--no-remjet --halation-strength 4 --interlayer kodak` runs. Plain 5219 as Kodak sells
+    it: `make_process()` or `--remjet --halation-strength 1 --interlayer off`. The Step
+    13–14 checkpoints and figures use the plain process. Halation × 4 is outside anything
+    measured (Kodak publishes no halation data); it is a look, not a fit.
   - **Not matched:** as in Step 8, only the first two moments of each layer's pixel
     transmittance; per-pixel skew isn't. Spectra are still formed from pixel-mean dye
     amounts; there is still no print grain or print MTF.

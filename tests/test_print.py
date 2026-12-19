@@ -263,3 +263,18 @@ def test_pipeline_preview_grain_crops_and_strips_match(scene, tmp_path):
     assert not np.array_equal(other, full)
     assert abs((full - mean).mean()) < 0.01 * 65535  # grain leaves the average alone
     assert (full - mean).std() > 0.002 * 65535
+
+
+def test_default_look_is_the_chosen_one():
+    """Since Step 15 the pipeline defaults to the interlayer preset, rem-jet removed and
+    halation x 4; make_process() stays plain 5219."""
+    from dataclasses import replace
+
+    from filmsim import halation as hal
+
+    look = pc.default_process()
+    plain = pc.make_process()
+    assert np.any(np.asarray(look.interlayer.matrix) > 0) and not np.any(np.asarray(plain.interlayer.matrix))
+    assert look.halation.strength == 4.0 and plain.halation.strength == 1.0
+    assert look.halation.remjet is False and plain.halation.remjet is True
+    assert look.halation == replace(hal.REMJET_REMOVED, strength=4.0) and plain.halation == hal.REMJET

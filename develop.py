@@ -11,7 +11,7 @@ printed on VISION 2383.
     python develop.py raw/photo.dng --stock 5219 --preview --bin 1     # the same at full resolution (~1 min)
     python develop.py raw/photo.dng --stock 5219 --bin 2 --jpeg        # every crystal (slow: ~30 min full size)
     python develop.py raw/photo.dng --stock 5219 --print-points 0,-2,1 # printer-light trims B,G,R (+ = darker)
-    python develop.py raw/photo.dng --stock 5219 --interlayer kodak --no-remjet --scan
+    python develop.py raw/photo.dng --stock 5219 --remjet --halation-strength 1 --interlayer off  # plain 5219
     python develop.py raw/photo.dng --stock 5219 --preview --grade --jpeg  # scan + automatic lab grade
 
 See filmsim/pipeline.py (5222) and filmsim/pipeline_colour.py (5219) for the exposure
@@ -85,10 +85,14 @@ def main(argv=None):
     colour.add_argument("--one-light", action="store_true",
                         help="print with the 3200 K LAD lights instead of timing the print to the scene "
                              "(daylight then prints blue, as tungsten film does)")
-    colour.add_argument("--interlayer", choices=("off", "kodak"), default="off",
-                        help="interlayer (DIR) inhibition: off (default) or the Kodak-gap preset (an unfitted prior)")
-    colour.add_argument("--no-remjet", action="store_true", help="remove the rem-jet backing (strong red halation)")
-    colour.add_argument("--halation-strength", type=float, default=1.0, help="scale halation (default 1)")
+    colour.add_argument("--interlayer", choices=("off", "kodak"), default="kodak",
+                        help="interlayer (DIR) inhibition: the Kodak-gap preset (default; an unfitted prior) or off")
+    remjet = colour.add_mutually_exclusive_group()
+    remjet.add_argument("--remjet", dest="remjet", action="store_true", default=False,
+                        help="keep the rem-jet backing, as Kodak sells 5219 (almost no halation)")
+    remjet.add_argument("--no-remjet", dest="remjet", action="store_false",
+                        help="remove the rem-jet backing: strong red halation (the default)")
+    colour.add_argument("--halation-strength", type=float, default=4.0, help="scale halation (default 4)")
     colour.add_argument("--filter", choices=("85",), default=None, help="camera filter: WRATTEN 2 No. 85")
     args = ap.parse_args(argv)
     if args.stock == "5219":
@@ -121,7 +125,7 @@ def _develop_5219(args):
     jpeg = None
     if args.jpeg:
         jpeg = out.with_suffix(".jpg") if args.jpeg is True else Path(args.jpeg)
-    process = pipeline_colour.make_process(interlayer=args.interlayer, remjet=not args.no_remjet,
+    process = pipeline_colour.make_process(interlayer=args.interlayer, remjet=args.remjet,
                                            halation_strength=args.halation_strength, spreads=not args.no_spread)
     from dataclasses import replace
 
